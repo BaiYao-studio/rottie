@@ -177,6 +177,7 @@ def assert_no_reparse_point_ancestry(
     except OSError as exc:
         raise ReparsePointError(f"anchor_lstat_failed:{cur}:{exc}") from exc
 
+    _darwin_ssv_links = {"/var": "private/var", "/tmp": "private/tmp", "/etc": "private/etc"}
     missing_started = False
     for idx, seg in enumerate(raw_parts):
         if seg == "..":
@@ -199,6 +200,17 @@ def assert_no_reparse_point_ancestry(
         except OSError as exc:
             raise ReparsePointError(f"lstat_failed:{cur}:{exc}") from exc
         if _is_link_or_reparse(st):
+            cur_s = str(cur)
+            if sys.platform == "darwin" and cur_s in _darwin_ssv_links:
+                try:
+                    if os.readlink(cur) == _darwin_ssv_links[cur_s]:
+                        priv_cur = Path(f"/{_darwin_ssv_links[cur_s]}")
+                        st_priv = os.lstat(priv_cur)
+                        if stat.S_ISDIR(st_priv.st_mode) and not stat.S_ISLNK(st_priv.st_mode) and getattr(st_priv, "st_uid", -1) == 0:
+                            cur = priv_cur
+                            continue
+                except OSError:
+                    pass
             raise ReparsePointError(f"reparse_point_detected:{cur}")
     return cur
 
@@ -405,7 +417,7 @@ def verify_trusted_hook_root(
     for root in trusted:
         try:
             if root.exists():
-                assert_no_reparse_point_ancestry(root, allow_missing_leaf=False)
+                root = assert_no_reparse_point_ancestry(root, allow_missing_leaf=False)
         except UntrustedPathError:
             continue
         root_norm = norm_slash(root)
@@ -444,6 +456,8 @@ def expand_path_text(raw: str) -> str:
     s = strip_extended_prefix(s)
     if s == "~" or s.startswith(("~/", "~\\")):
         s = home_str + s[1:]
+    if os.name != "nt" and "\\" in s and not os.path.lexists(s):
+        s = s.replace("\\", "/")
     return s
 
 

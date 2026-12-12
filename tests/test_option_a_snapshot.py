@@ -550,7 +550,7 @@ class TestOptionAGatesG6ToG9AndFuzz(unittest.TestCase):
         """220 seeded randomized crash/corruption/user-edit sequences vs independent memory oracle."""
         rng = random.Random(20261212)
         with tempfile.TemporaryDirectory(prefix="opt_a_fuzz_") as td:
-            repo = Path(td) / "repo"
+            repo = Path(td).resolve() / "repo"
             _init_repo(repo)
             tx_root = repo / ".git" / "ai-snap" / "tx"
             tx_root.mkdir(parents=True, exist_ok=True)
@@ -948,7 +948,7 @@ class TestOptionAP1Regressions(unittest.TestCase):
             real_scandir = os.scandir
 
             def _fail_sub_scandir(path):
-                if os.path.normcase(str(path)) == os.path.normcase(str(sub)):
+                if os.path.normcase(str(Path(path).resolve())) == os.path.normcase(str(sub.resolve())):
                     raise PermissionError("simulated subdir permission denied")
                 return real_scandir(path)
 
@@ -1408,7 +1408,7 @@ class TestOptionARound3Regressions(unittest.TestCase):
 
     def test_r3_p1_01_drop_redundant_backup_rechecks_target_and_backup_before_unlink(self) -> None:
         with tempfile.TemporaryDirectory(prefix="opt_a_r3_p1_01_") as td:
-            repo = Path(td) / "repo"
+            repo = Path(td).resolve() / "repo"
             _init_repo(repo)
             with _worktree_lock(repo / ".git"):
                 wt_id = _ensure_worktree_id_locked(repo / ".git")

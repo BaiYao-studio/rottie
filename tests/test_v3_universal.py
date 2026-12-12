@@ -36,6 +36,8 @@ def run_hook(
     extra_args: list[str] | None = None,
 ) -> dict:
     run_env = os.environ.copy()
+    for _ci_k in ("CI", "GITHUB_ACTIONS", "NONINTERACTIVE", "GUARDRAILS_AUTOMATION"):
+        run_env.pop(_ci_k, None)
     run_env.setdefault("AI_GUARDRAILS_ALLOW_DEV_ROOT", "1")
     if env:
         run_env.update(env)
@@ -419,8 +421,8 @@ class TestV3LeaseAndWrapperRedTeam(unittest.TestCase):
         )
         self.assertEqual(out_multi.get("decision"), "force_ask")
         reason_low = out_multi.get("reason", "").lower()
-        self.assertIn(f"{os.path.normcase(str(spaced_script.resolve()))} 盲审摘要参考：codex 裁决=pass", reason_low)
-        self.assertIn(f"{os.path.normcase(str(script_b.resolve()))} 盲审摘要参考：codex 裁决=not_passed", reason_low)
+        self.assertIn(f"{str(spaced_script.resolve()).lower()} 盲审摘要参考：codex 裁决=pass", reason_low)
+        self.assertIn(f"{str(script_b.resolve()).lower()} 盲审摘要参考：codex 裁决=not_passed", reason_low)
 
     def test_pause_brake_freezes_high_cost_lease(self) -> None:
         grant_lease(
@@ -1177,7 +1179,7 @@ class TestV3UniversalComplexityAndStopDualGate(unittest.TestCase):
         old_env = dict(os.environ)
         try:
             for k in list(os.environ):
-                if any(p in k.upper() for p in ("CLAUDE", "CODEX", "AGY", "ANTIGRAVITY", "CI", "GUARDRAILS", "NONINTERACTIVE")):
+                if any(p in k.upper() for p in ("CLAUDE", "CODEX", "AGY", "ANTIGRAVITY", "CI", "GITHUB_ACTIONS", "GUARDRAILS", "NONINTERACTIVE")):
                     os.environ.pop(k, None)
             os.environ["CODEX_PROMPT_ENHANCER_API_KEY"] = "dummy"
             os.environ["CLAUDE_CODE_GIT_BASH_PATH"] = r"C:\Git\bin\bash.exe"

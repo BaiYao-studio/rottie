@@ -51,6 +51,7 @@ def _preimport_assert_no_reparse(raw_path: str, allow_missing_leaf: bool = False
             if attrs & 0x0400:
                 raise ValueError(f"reparse_detected:{cur}")
     else:
+        _darwin_ssv = {"/var": "private/var", "/tmp": "private/tmp", "/etc": "private/etc"}
         cur = Path(p.anchor)
         for seg in [None, *parts]:
             if seg is not None:
@@ -62,6 +63,17 @@ def _preimport_assert_no_reparse(raw_path: str, allow_missing_leaf: bool = False
                     return
                 raise ValueError(f"missing:{cur}")
             if stat.S_ISLNK(st.st_mode):
+                cur_s = str(cur)
+                if sys.platform == "darwin" and cur_s in _darwin_ssv:
+                    try:
+                        if os.readlink(cur) == _darwin_ssv[cur_s]:
+                            priv_cur = Path(f"/{_darwin_ssv[cur_s]}")
+                            st_priv = os.lstat(priv_cur)
+                            if stat.S_ISDIR(st_priv.st_mode) and not stat.S_ISLNK(st_priv.st_mode) and getattr(st_priv, "st_uid", -1) == 0:
+                                cur = priv_cur
+                                continue
+                    except OSError:
+                        pass
                 raise ValueError(f"symlink_detected:{cur}")
 
 

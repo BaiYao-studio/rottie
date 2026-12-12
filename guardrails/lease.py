@@ -350,14 +350,22 @@ def try_consume_lease(
         else:
             interp = ""
             sp, raw_args, pre_sha = cmd_info  # type: ignore[misc]
-        cmd_script_norm = norm_slash(sp)
-        cmd_actual_sha = pre_sha or compute_file_sha256(sp)
+        canon_sp = canonical_path(str(sp))
+        if canon_sp is None:
+            return "fallback", "unresolvable_script", {}
+        cmd_script_norm = norm_slash(canon_sp)
+        cmd_actual_sha = pre_sha or compute_file_sha256(canon_sp)
         if not cmd_actual_sha:
             return "fallback", "unhashable_script", {}
         structured_argv, cmd_canon_args, cmd_is_dry = canonicalize_cmd_args(raw_args)
         cmd_key = make_cmd_key(cmd_actual_sha, structured_argv, interp)
 
-    target_norms = [norm_slash(p) for p in (target_paths or [])]
+    target_norms: list[str] = []
+    for p in (target_paths or []):
+        cp = canonical_path(str(p))
+        if cp is None:
+            return "fallback", "unresolvable_target_path", {}
+        target_norms.append(norm_slash(cp))
     if kind == "PATH_WRITE" and not target_norms:
         return "fallback", "no_target_paths", {}
 
