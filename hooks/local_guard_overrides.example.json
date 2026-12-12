@@ -1,0 +1,12 @@
+{
+  "_comment": "Optional machine-local overrides (copy to ~/.cache/ai-guardrails-state/local_guard_overrides.json or beside self_protect_hook.py). Never commit private paths to public repos.",
+  "extra_protected_roots": [],
+  "extra_protected_paths": [],
+  "high_cost_patterns": [
+    "expensive_train\\.py",
+    "batch_gpu_runner\\.py"
+  ],
+  "high_cost_endpoints": [
+    "(?:127\\.0\\.0\\.1|localhost):8188/prompt\\b"
+  ]
+}

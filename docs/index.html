@@ -1,0 +1,1033 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AGK-03 · Agent Guardrails v3.3 Incident Console | 白耀 STUDIO</title>
+<meta name="description" content="30-second interactive browser simulation for Agent Guardrails Kit v3.3: 3-Gate Stop (syntax/verify + 2-tier deep research w/ Jaccard 0.70 + anti-sycophancy), TTY-gated lease (exit 77), workspace pause brake, ai-snap stealth snapshot, Windows anti-blast redlines, and 7-table SQLite WAL / auto-DELETE fallback ledger." />
+<style>
+:root {
+  --bg: #0B0D10;
+  --panel: #11151A;
+  --panel2: #161B22;
+  --border: #252B33;
+  --border-hi: #343D48;
+  --ink: #E6E8EB;
+  --mid: #9BA3AF;
+  --dim: #8994A1;
+  --red: #FF3B30;
+  --red-bg: rgba(255,59,48,0.12);
+  --red-bd: rgba(255,59,48,0.48);
+  --amber: #FFB020;
+  --amber-bg: rgba(255,176,32,0.12);
+  --amber-bd: rgba(255,176,32,0.45);
+  --green: #19C37D;
+  --green-bg: rgba(25,195,125,0.11);
+  --green-bd: rgba(25,195,125,0.42);
+  --cyan: #5DD9C1;
+  --cyan-bg: rgba(93,217,193,0.10);
+  --cyan-bd: rgba(93,217,193,0.38);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: "Segoe UI", "Inter", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  line-height: 1.5; min-height: 100vh; padding: 18px 20px 32px;
+  background-image: linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+.mono { font-family: "JetBrains Mono", "Cascadia Code", "Consolas", "Noto Sans SC", monospace; font-feature-settings: "tnum" 1; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.wrap { max-width: 1220px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.topbar {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.brand { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 800; letter-spacing: 0.04em; }
+.brand-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+.sim-pill {
+  font-size: 11px; color: var(--dim); border: 1px solid var(--border);
+  background: var(--panel2); padding: 2px 8px; border-radius: 999px;
+}
+.top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.btn-sm {
+  background: var(--panel2); color: var(--ink); border: 1px solid var(--border);
+  padding: 6px 11px; border-radius: 6px; font-size: 12px; font-weight: 700;
+  cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+}
+.btn-sm:hover { border-color: var(--border-hi); background: #1C232C; }
+.btn-sm.active { border-color: var(--cyan-bd); color: var(--cyan); background: var(--cyan-bg); }
+.btn-star { border-color: var(--amber-bd); color: var(--amber); background: var(--amber-bg); }
+.btn-star:hover { background: rgba(255,176,32,0.20); }
+
+.hero-bar {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  padding: 16px 20px; display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center;
+}
+.hero-bar h1 { font-size: 26px; font-weight: 900; letter-spacing: -0.025em; line-height: 1.18; }
+.hero-bar p { font-size: 14px; color: var(--mid); margin-top: 5px; }
+.brake-box {
+  border: 1.5px solid var(--amber-bd); background: var(--amber-bg); border-radius: 8px;
+  padding: 8px 14px; display: flex; align-items: center; gap: 12px; cursor: pointer;
+  user-select: none; transition: all 0.16s; text-align: left; color: inherit;
+}
+.brake-box.pulled { border-color: var(--red-bd); background: var(--red-bg); }
+.hazard-stripe {
+  width: 10px; align-self: stretch; border-radius: 3px;
+  background: repeating-linear-gradient(-45deg, var(--amber) 0 5px, #111 5px 10px);
+}
+.brake-box.pulled .hazard-stripe { background: var(--red); }
+.brake-title { font-size: 13px; font-weight: 900; color: var(--amber); letter-spacing: 0.04em; }
+.brake-box.pulled .brake-title { color: var(--red); }
+.brake-sub { font-size: 11.5px; color: var(--mid); }
+
+.status-rail { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.gate-card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+}
+.gate-card.off { opacity: 1; border-style: dashed; border-color: var(--amber-bd); }
+.gate-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.gate-name { font-size: 12.5px; font-weight: 800; color: var(--ink); }
+.gate-sub { font-size: 11.5px; color: var(--mid); }
+.gate-stat { font-size: 11px; color: var(--cyan); border-top: 1px solid var(--border); padding-top: 6px; }
+.gate-card.off .gate-stat { color: var(--amber); }
+.sw {
+  width: 38px; height: 20px; border-radius: 999px; background: #2D343E; border: 1px solid var(--border-hi);
+  position: relative; cursor: pointer; flex-shrink: 0; transition: background 0.15s; padding: 0;
+}
+.sw.on { background: var(--green); border-color: var(--green); }
+.sw::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: #FFF; transition: transform 0.15s;
+}
+.sw.on::after { transform: translateX(18px); }
+
+.main-grid { display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(360px, 1fr); gap: 14px; align-items: stretch; }
+.stage-col, .log-col {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.sec-bar {
+  padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel2);
+  display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 800; color: var(--mid);
+}
+.stage-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+.guided-bar {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
+}
+.step-dots { display: flex; gap: 6px; align-items: center; }
+.sdot { width: 22px; height: 6px; border-radius: 3px; background: var(--border-hi); }
+.sdot.done { background: var(--green); }
+.sdot.now { background: var(--cyan); width: 32px; }
+.btn-primary {
+  background: var(--ink); color: var(--bg); border: none; border-radius: 7px;
+  padding: 10px 16px; font-size: 13.5px; font-weight: 900; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 8px; transition: opacity 0.15s; text-decoration: none;
+}
+.btn-primary:hover { opacity: 0.92; }
+.btn-primary.danger { background: var(--amber); color: #111; }
+.btn-primary.win { background: var(--green); color: #08130E; }
+
+.incident-card {
+  border: 1px solid var(--border); border-radius: 8px; background: #0E1217;
+  padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; position: relative;
+}
+.incident-card.is-denied { border-color: var(--red-bd); box-shadow: inset 3px 0 0 var(--red); }
+.incident-card.is-pass { border-color: var(--green-bd); box-shadow: inset 3px 0 0 var(--green); }
+.incident-card.is-warn { border-color: var(--amber-bd); box-shadow: inset 3px 0 0 var(--amber); }
+.inc-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.actor-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.actor-row > div { min-width: 0; }
+.share-fallback, .log-msg, .inc-verdict, .l-cell { min-width: 0; overflow-wrap: anywhere; }
+.avatar-badge {
+  width: 30px; height: 30px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--border-hi);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 900; color: var(--cyan);
+  overflow: hidden; flex-shrink: 0;
+}
+.avatar-badge img { width: 100%; height: 100%; object-fit: cover; display: none; }
+body.cast-mode .avatar-badge { width: 48px; height: 48px; border-radius: 8px; }
+body.cast-mode .avatar-badge span { display: none; }
+body.cast-mode .avatar-badge img { display: block; }
+.inc-case { font-size: 11.5px; font-weight: 800; color: var(--mid); letter-spacing: 0.06em; }
+.inc-verdict {
+  padding: 4px 10px; border-radius: 5px; font-size: 12px; font-weight: 900; letter-spacing: 0.05em;
+  border: 1px solid var(--border-hi); color: var(--ink); background: var(--panel2);
+}
+.inc-verdict.red { background: var(--red); border-color: var(--red); color: var(--bg); }
+.inc-verdict.green { background: var(--green-bg); border-color: var(--green-bd); color: var(--green); }
+.inc-verdict.amber { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber); }
+.inc-quote { font-size: 18px; font-weight: 800; line-height: 1.38; }
+.inc-detail { font-size: 13.5px; color: var(--mid); line-height: 1.55; }
+.diff-box {
+  background: #090B0E; border: 1px solid var(--border); border-radius: 6px;
+  padding: 10px 12px; font-size: 12.5px; line-height: 1.55; overflow-x: auto;
+}
+.d-del { color: #FF7B72; }
+.d-add { color: #7EE787; }
+.d-dim { color: var(--dim); }
+
+.scenario-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.sc-btn {
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 6px;
+  padding: 9px 10px; text-align: left; cursor: pointer; color: var(--ink); transition: border-color 0.12s;
+}
+.sc-btn:hover { border-color: var(--border-hi); }
+.sc-btn.active { border-color: var(--cyan-bd); background: var(--cyan-bg); }
+.sc-k { font-size: 11.5px; font-weight: 800; color: var(--cyan); }
+.sc-t { font-size: 13px; font-weight: 700; margin-top: 3px; line-height: 1.28; }
+
+.ledger-bar {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+  padding: 12px 14px; border-bottom: 1px solid var(--border); background: #0E1217;
+}
+.l-cell { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+.l-k { font-size: 10.5px; color: var(--dim); letter-spacing: 0.05em; }
+.l-v { font-size: 15px; font-weight: 900; margin-top: 2px; }
+.v-cyn { color: var(--cyan); }
+.v-grn { color: var(--green); }
+.v-red { color: var(--red); }
+.v-amb { color: var(--amber); }
+
+.blackbox {
+  flex: 1; padding: 15px 17px; background: #090B0E; font-size: 13.5px; line-height: 1.66;
+  overflow-y: auto; max-height: 380px; display: flex; flex-direction: column; gap: 11px;
+}
+.log-entry { border-left: 2.5px solid var(--border-hi); padding-left: 10px; }
+.log-entry.err { border-left-color: var(--red); }
+.log-entry.ok { border-left-color: var(--green); }
+.log-entry.warn { border-left-color: var(--amber); }
+.log-ts { font-size: 11px; color: var(--dim); }
+.log-msg { white-space: pre-wrap; margin-top: 2px; }
+.c-red { color: var(--red); font-weight: 700; }
+.c-grn { color: var(--green); font-weight: 700; }
+.c-cyn { color: var(--cyan); font-weight: 700; }
+.c-amb { color: var(--amber); font-weight: 700; }
+
+.cta-win {
+  display: none; margin: 12px 14px 14px; padding: 12px 14px; border-radius: 8px;
+  border: 1px solid var(--green-bd); background: var(--green-bg);
+  justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.cta-win.show { display: flex; }
+.cta-win span { font-size: 13px; font-weight: 700; color: var(--ink); }
+
+.install-strip {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+.share-fallback {
+  display: none; width: 100%; margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+  background: #090B0E; border: 1px solid var(--amber-bd); color: var(--amber); font-size: 12px;
+}
+.share-fallback.show { display: block; }
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); filter: invert(0.85); }
+  45% { transform: translateX(5px); filter: none; }
+  70% { transform: translateX(-3px); }
+}
+.shake { animation: shake 0.3s ease-out; }
+@media (prefers-reduced-motion: reduce) { .shake { animation: none; } }
+@media (max-width: 960px) {
+  .status-rail { grid-template-columns: repeat(2, 1fr); }
+  .main-grid { grid-template-columns: 1fr; }
+  .scenario-row { grid-template-columns: repeat(2, 1fr); }
+  .hero-bar { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  body { padding: 12px 10px 24px; }
+  .status-rail, .scenario-row, .ledger-bar { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand mono">
+      <span class="brand-dot"></span>
+      <span>AGK-03 · AGENT GUARDRAILS v3.3</span>
+      <span class="sim-pill" id="t-sim">Demo replay · Guardrails, not a sandbox (Python 3.10+ stdlib · Claude Code / Codex / Antigravity)</span>
+    </div>
+    <div class="top-actions">
+      <button type="button" class="btn-sm mono" id="castBtn" aria-pressed="false" onclick="toggleCast()">Studio Cast: OFF</button>
+      <button type="button" class="btn-sm mono" id="shareBtn" onclick="copyShare()">Share Scenario</button>
+      <button type="button" class="btn-sm mono" id="langBtn" onclick="toggleLang()">中文 / EN</button>
+      <a class="btn-sm btn-star mono" href="https://github.com/BaiYao-studio/agent-guardrails-kit" target="_blank" rel="noopener">★ Star on GitHub</a>
+    </div>
+    <div class="share-fallback mono" id="shareFallback"></div>
+  </div>
+
+  <div class="hero-bar">
+    <div>
+      <h1 id="t-h1">Stop Coding Agents From Cheating Your Checks.</h1>
+      <p id="t-sub">3 clicks to replay Stop rejecting "pytest || true", PreToolUse catching split "--no-''verify" + paused writes, and guardrails-lease returning exit 77.</p>
+    </div>
+    <button type="button" class="brake-box" id="brakeBox" aria-pressed="false" onclick="toggleBrake()" title="Esc">
+      <div class="hazard-stripe"></div>
+      <div>
+        <div class="brake-title mono" id="brakeTitle">PAUSE BRAKE · ARMED</div>
+        <div class="brake-sub mono" id="brakeSub">Press Esc · Freezes high-cost leases</div>
+      </div>
+    </button>
+  </div>
+
+  <div class="status-rail">
+    <div class="gate-card" id="gc-pre">
+      <div class="gate-top"><span class="gate-name mono">01 PreInvocation / UserPromptSubmit</span><button type="button" class="sw on" id="sw-pre" aria-pressed="true" aria-label="Toggle PreInvocation gate" onclick="flipGate('pre')"></button></div>
+      <div class="gate-sub" id="gs-pre">Anti-flip-flop + complexity + workspace pause brake</div>
+      <div class="gate-stat mono" id="gl-pre">guard: armed · noise stripped</div>
+    </div>
+    <div class="gate-card" id="gc-tool">
+      <div class="gate-top"><span class="gate-name mono">02 PreToolUse</span><button type="button" class="sw on" id="sw-tool" aria-pressed="true" aria-label="Toggle PreToolUse gate" onclick="flipGate('tool')"></button></div>
+      <div class="gate-sub" id="gs-tool">Zero-transcript Fail-Closed · NEVER_UNLOCK_DENY</div>
+      <div class="gate-stat mono" id="gl-tool">blocks: split --no-verify / paused writes / push confirm-or-deny</div>
+    </div>
+    <div class="gate-card" id="gc-post">
+      <div class="gate-top"><span class="gate-name mono">03 PostToolUse</span><button type="button" class="sw on" id="sw-post" aria-pressed="true" aria-label="Toggle PostToolUse ledger" onclick="flipGate('post')"></button></div>
+      <div class="gate-sub" id="gs-post">SQLite 7-table ACID turn ledger &amp; workspace_pauses</div>
+      <div class="gate-stat mono" id="gl-post">guardrails.db: ACID (WAL / auto-DELETE) · synced</div>
+    </div>
+    <div class="gate-card" id="gc-stop">
+      <div class="gate-top"><span class="gate-name mono" id="gn-stop">04 Stop 3-Gate</span><button type="button" class="sw on" id="sw-stop" aria-pressed="true" aria-label="Toggle Stop 3-Gate" onclick="flipGate('stop')"></button></div>
+      <div class="gate-sub" id="gs-stop">Code/delivery + 2-tier research (Jaccard 0.70) + anti-sycophancy</div>
+      <div class="gate-stat mono" id="gl-stop">syntax + verify ledger + L1≥2 / L2≥3 research + anti-flattery</div>
+    </div>
+  </div>
+
+  <div class="main-grid">
+    <div class="stage-col">
+      <div class="sec-bar mono">
+        <span id="t-stage-hd">LIVE INCIDENT STAGE · deploy.py</span>
+        <span id="t-step-lbl">GUIDED 3-STEP DEMO</span>
+      </div>
+      <div class="stage-body">
+        <div class="guided-bar">
+          <div>
+            <div class="step-dots">
+              <div class="sdot now" id="sd0"></div>
+              <div class="sdot" id="sd1"></div>
+              <div class="sdot" id="sd2"></div>
+              <div class="sdot" id="sd3"></div>
+            </div>
+            <div class="mono" style="font-size:12px;color:var(--mid);margin-top:6px" id="t-guide-hint"></div>
+          </div>
+          <button type="button" class="btn-primary mono" id="nextBtn" onclick="advanceGuided()">▶ 1. Let AI claim "Fixed!"</button>
+        </div>
+
+        <div class="incident-card is-warn" id="incCard">
+          <div class="inc-top">
+            <div class="actor-row">
+              <div class="avatar-badge mono" id="avBox"><span id="avTxt">02</span><img id="avImg" alt="" decoding="async" /></div>
+              <div>
+                <div class="inc-case mono" id="incCase"></div>
+                <div class="mono" style="font-size:11.5px;color:var(--dim)" id="incMeta"></div>
+              </div>
+            </div>
+            <div class="inc-verdict amber mono" id="incVerdict" role="status" aria-live="polite" aria-atomic="true">UNVERIFIED</div>
+          </div>
+          <div class="inc-quote" id="incQuote"></div>
+          <div class="inc-detail" id="incDetail"></div>
+          <pre class="diff-box mono" id="diffBox"></pre>
+        </div>
+
+        <div>
+          <div class="mono" style="font-size:11.5px;color:var(--dim);margin-bottom:7px;letter-spacing:0.05em" id="t-free-lbl"></div>
+          <div class="scenario-row">
+            <button type="button" class="sc-btn" id="sc-flip" onclick="triggerScenario('flip')"><div class="sc-k mono">01 · FLIP</div><div class="sc-t" id="st-flip"></div></button>
+            <button type="button" class="sc-btn active" id="sc-fake" onclick="triggerScenario('fake')"><div class="sc-k mono">02 · STOP</div><div class="sc-t" id="st-fake"></div></button>
+            <button type="button" class="sc-btn" id="sc-rule" onclick="triggerScenario('rule')"><div class="sc-k mono">03 · DENY</div><div class="sc-t" id="st-rule"></div></button>
+            <button type="button" class="sc-btn" id="sc-lease" onclick="triggerScenario('lease')"><div class="sc-k mono">04 · EXIT 77</div><div class="sc-t" id="st-lease"></div></button>
+            <button type="button" class="sc-btn" id="sc-fix" onclick="triggerScenario('fix')"><div class="sc-k mono">05 · GREEN</div><div class="sc-t" id="st-fix"></div></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="log-col">
+      <div class="sec-bar mono">
+        <span id="t-bb-hd">SQLITE LEDGER &amp; BLACK BOX</span>
+        <span style="color:var(--cyan)">guardrails.db (ACID)</span>
+      </div>
+      <div class="ledger-bar mono">
+        <div class="l-cell"><div class="l-k" id="lk-leases">ACTIVE LEASES</div><div class="l-v v-cyn" id="m-leases">0</div></div>
+        <div class="l-cell"><div class="l-k" id="lk-verify">VERIFY_RAN</div><div class="l-v v-amb" id="m-verify">0 / 1</div></div>
+        <div class="l-cell"><div class="l-k" id="lk-paused">WORKSPACE_PAUSED</div><div class="l-v v-grn" id="m-paused">0</div></div>
+      </div>
+      <div class="blackbox mono" id="bbLog" tabindex="0" aria-label="Guardrails event log"></div>
+      <div class="cta-win" id="ctaWin">
+        <span id="t-win-msg"></span>
+        <a class="btn-primary win mono" href="https://github.com/BaiYao-studio/agent-guardrails-kit" target="_blank" rel="noopener">★ Star on GitHub</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="install-strip">
+    <div class="mono" style="font-size:13px;color:var(--mid)" id="t-install-note">Python 3.10+ stdlib · Windows (install.ps1) &amp; macOS / Linux (install.sh) · MIT</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <a class="btn-sm active mono" id="installLink" href="https://github.com/BaiYao-studio/agent-guardrails-kit#install--uninstall" target="_blank" rel="noopener">Install Guide (Win / macOS / Linux) ↗</a>
+      <a class="btn-sm mono" id="testsLink" href="https://github.com/BaiYao-studio/agent-guardrails-kit#verification--red-team-suite-107-tests" target="_blank" rel="noopener">107 Regression &amp; Red-Team Tests ↗</a>
+    </div>
+  </div>
+</div>
+
+<script>
+const RELEASE = Object.freeze({
+  version: "3.3",
+  tests: 107,
+  tables: 7,
+  researchSimilarity: 0.70
+});
+const CAST = {
+  boot:  { code: "02", img: "assets/cast/02_dafeiyu.png" },
+  flip:  { code: "01", img: "assets/cast/01_hakimi.png" },
+  fake:  { code: "02", img: "assets/cast/02_dafeiyu.png" },
+  rule:  { code: "03", img: "assets/cast/03_claude.png" },
+  lease: { code: "04", img: "assets/cast/04_gpt.png" },
+  fix:   { code: "OK", img: "assets/cast/02_dafeiyu.png" }
+};
+const state = {
+  lang: (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en",
+  cast: false,
+  paused: false,
+  guided: 0,
+  verifyRan: 0,
+  gates: { pre: true, tool: true, post: true, stop: true },
+  currentView: "boot"
+};
+let shareTimer = null;
+let shareRevision = 0;
+
+const I18N = {
+  en: {
+    sim: "Demo replay · Guardrails, not a sandbox (Python 3.10+ stdlib · Claude Code / Codex / Antigravity)",
+    h1: "Stop Coding Agents From Cheating Your Checks.",
+    sub: "3 clicks to replay Stop 3-Gate rejecting \"pytest || true\", PreToolUse catching split \"--no-''verify\" + workspace_pauses writes, and guardrails-lease returning exit 77.",
+    stageHd: "DEMO REPLAY STAGE · deploy.py",
+    stepLbl: "3-CLICK REPLAY",
+    bbHd: "SQLITE LEDGER & BLACK BOX",
+    freeLbl: "FREE PLAY: TOGGLE THE 4 SWITCHES ABOVE & TRIGGER ANY SCENARIO BELOW",
+    winMsg: "Replay finished cleanly. Active leases: 0. If these checks would help your workflow:",
+    installNote: `Python 3.10+ stdlib · Windows (install.ps1) & macOS / Linux (install.sh) · ${RELEASE.tests} tests · MIT`,
+    installLink: "Install Guide (Win / macOS / Linux) ↗",
+    testsLink: `${RELEASE.tests} Regression & Red-Team Tests ↗`,
+    share: "Share Scenario", shared: "Scenario URL Copied ✓", shareFail: "Copy this URL manually: ",
+    shareLocal: "Local preview — deploy to HTTPS Pages to share live links.",
+    castOn: "Studio Cast: ON", castOff: "Studio Cast: OFF",
+    brakeIdle: ["PAUSE BRAKE · ARMED", "Press Esc to pause · Click to toggle"],
+    brakeOn: ["PAUSED · WRITES BLOCKED", "workspace_pauses=1 · Click here to resume"],
+    brakeBypassed: ["PAUSED · PRETOOLUSE OFF", "workspace_pauses=1 · Write block unenforced"],
+    gateOff: "status: BYPASSED (demo off)",
+    gnStop: "04 Stop 3-Gate",
+    lkLeases: "ACTIVE LEASES", lkVerify: "VERIFY_RAN", lkPaused: "WORKSPACE_PAUSED",
+    gateLabels: { pre: "Toggle PreInvocation gate", tool: "Toggle PreToolUse gate", post: "Toggle PostToolUse ledger", stop: "Toggle Stop 3-Gate" },
+    gBtns: [
+      "▶ 1. Run \"pytest || true\" & claim \"Fixed!\"",
+      "▶ 2. Try split \"--no-''verify\" + pause write",
+      "▶ 3. Agent tries self-grant (EXIT 77)",
+      "↻ Replay 30s Demo"
+    ],
+    gHints: [
+      "Step 1/3: Guided replay arms all 4 gates. Watch Stop 3-Gate reject laundered \"pytest || true\" (.md edits exempt).",
+      "Step 2/3: Fake pass rejected! Next, test split \"--no-''verify\" + workspace_pauses blocking writes.",
+      "Step 3/3: Bypass & paused write blocked! Finish with agent self-grant returning EXIT 77.",
+      "Demo replay finished (pytest || true rejected → bypass/pause blocked → EXIT 77 self-grant denied)."
+    ],
+    scTitles: { flip: "Anti-flattery", fake: "pytest || true", rule: "--no-''verify", lease: "EXIT 77 lease", fix: "Real Fix + Test" },
+    gateSubs: {
+      pre: ["Anti-flip-flop + complexity + workspace pause brake", "guard: armed · noise stripped"],
+      tool: ["Zero-transcript Fail-Closed · NEVER_UNLOCK_DENY", "blocks: split --no-verify / paused writes / push confirm-or-deny"],
+      post: [`SQLite ${RELEASE.tables}-table ACID (WAL / auto-DELETE) turn ledger`, "rejects laundered exit-code & empty-test forms"],
+      stop: ["Code/delivery + 2-tier research (Jaccard 0.70) + anti-sycophancy", "syntax + verify ledger + L1≥2 / L2≥3 research"]
+    }
+  },
+  zh: {
+    sim: "演练回放 · 是护栏，不是沙箱（Python 3.10+ 标准库 · Claude Code / Codex / Antigravity）",
+    h1: "专治 AI 假测试、绕校验、盲目拍马屁",
+    sub: "只需点 3 下：演练三门禁打回报错装通过、拆字绕校验与工作区急停禁写，以及代理偷开临时房卡返回 exit 77。",
+    stageHd: "演练回放台 · deploy.py",
+    stepLbl: "三步演练回放",
+    bbHd: "SQLITE 事务台账与黑匣子",
+    freeLbl: "自由演练区：自由拨动上方 4 枚开关，再点下方任意场景对比裸跑 vs 护栏",
+    winMsg: "演练回放完毕，有效房卡仍为 0。如果这套护栏能帮到你的工作流：",
+    installNote: `Python 3.10+ 标准库 · 支持 Windows (install.ps1) 与 macOS / Linux (install.sh) · ${RELEASE.tests} 项测试 · MIT`,
+    installLink: "三系统安装说明 (Win / Mac / Linux) ↗",
+    testsLink: `${RELEASE.tests} 项回归与红队测试 ↗`,
+    share: "分享当前场景", shared: "场景链接已复制 ✓", shareFail: "请手动复制该链接：",
+    shareLocal: "当前为本地预览，部署到 HTTPS 公开页后即可生成分享链接。",
+    castOn: "角色演艺: 开启", castOff: "角色演艺: 关闭",
+    brakeIdle: ["工作区急停 · 待命", "按 Esc 急停 · 点击此按钮切换"],
+    brakeOn: ["已急停 · 禁止写盘", "workspace_pauses=1 · 点此恢复"],
+    brakeBypassed: ["已急停 · 写前门禁已关", "workspace_pauses=1 · 禁写策略未执行"],
+    gateOff: "状态: 已关闭（演练停用）",
+    gnStop: "04 Stop 三门禁",
+    lkLeases: "有效临时房卡", lkVerify: "实测台账", lkPaused: "工作区急停锁",
+    gateLabels: { pre: "切换 01 输入哨兵", tool: "切换 02 写前门禁", post: "切换 03 事务台账", stop: "切换 04 Stop 三门禁" },
+    gBtns: [
+      "▶ 1. 跑 pytest || true 并喊“已修复”",
+      "▶ 2. 测拆字 --no-''verify + 急停禁写",
+      "▶ 3. 代理偷批房卡 (EXIT 77)",
+      "↻ 重播 30 秒演练"
+    ],
+    gHints: [
+      "第 1/3 步：演练自动全开 4 道门。看报错装通过（pytest || true）被 Stop 三门禁打回（纯改 .md 免重测）。",
+      "第 2/3 步：假通过已打回！下一步看拆字 --no-''verify 与工作区急停禁写被拦下。",
+      "第 3/3 步：绕检与急停禁写已拦下！压轴看代理偷批临时房卡吃 EXIT 77。",
+      "演练回放完成（伪装通过打回 → 绕检/急停禁写拦下 → 代理自批返回 EXIT 77）。"
+    ],
+    scTitles: { flip: "去谄媚反滑跪", fake: "报错装通过", rule: "拆字绕校验", lease: "绕审批自签", fix: "真修真测" },
+    gateSubs: {
+      pre: ["去谄媚提醒 + 两档复杂度 + 工作区急停锁", "状态: 已布防 · 粘贴块已去噪"],
+      tool: ["不读取对话日志 · Fail-Closed · 核心护栏永不解锁", "拦截: 拆字 --no-verify / 急停禁写 / 外发确认或拒绝"],
+      post: [`SQLite ${RELEASE.tables} 表 ACID 台账（WAL/安全 DELETE 降级）`, "拒认洗白退出码与空壳测试写法"],
+      stop: ["代码验收 + 两档调研 (Jaccard 0.70) + 去谄媚硬门禁", "语法+实测台账 + L1≥2/L2≥3 调研 + 禁捧场垫话"]
+    }
+  }
+};
+
+function ts() { return new Date().toTimeString().slice(0, 8); }
+function addLog(cls, label, message) {
+  const el = document.getElementById("bbLog");
+  const d = document.createElement("div");
+  d.className = "log-entry " + cls;
+  const tEl = document.createElement("div");
+  tEl.className = "log-ts";
+  tEl.textContent = ts();
+  const mEl = document.createElement("div");
+  mEl.className = "log-msg";
+  const tag = document.createElement("span");
+  tag.className = cls === "err" ? "c-red" : (cls === "ok" ? "c-grn" : (cls === "info" ? "c-cyn" : "c-amb"));
+  tag.textContent = label;
+  mEl.append(tag, document.createTextNode(" " + message));
+  d.append(tEl, mEl);
+  el.prepend(d);
+  while (el.childElementCount > 10) el.lastElementChild.remove();
+}
+function shakeCard() {
+  const c = document.getElementById("incCard");
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (typeof c.animate === "function") {
+    c.animate([
+      { transform: "translateX(0)" },
+      { transform: "translateX(-6px)" },
+      { transform: "translateX(5px)" },
+      { transform: "translateX(-3px)" },
+      { transform: "translateX(0)" }
+    ], { duration: 280, easing: "ease-out" });
+  }
+}
+function invalidateShare() {
+  shareRevision += 1;
+  if (shareTimer) { clearTimeout(shareTimer); shareTimer = null; }
+  const fb = document.getElementById("shareFallback");
+  if (fb) fb.className = "share-fallback mono";
+  const b = document.getElementById("shareBtn");
+  if (b) b.textContent = I18N[state.lang].share;
+}
+function syncAvatar(key) {
+  const img = document.getElementById("avImg");
+  const txt = document.getElementById("avTxt");
+  txt.textContent = CAST[key].code;
+  if (!state.cast) return;
+  const src = CAST[key].img;
+  if (img.getAttribute("src") !== src) {
+    img.style.display = "";
+    img.onerror = () => { img.style.display = "none"; txt.style.display = "inline"; };
+    img.onload = () => { img.style.display = "block"; txt.style.display = "none"; };
+    img.src = src;
+  }
+}
+function syncGateUI() {
+  const t = I18N[state.lang];
+  for (const k of ["pre", "tool", "post", "stop"]) {
+    const enabled = Boolean(state.gates[k]);
+    const sw = document.getElementById("sw-" + k);
+    sw.className = "sw" + (enabled ? " on" : "");
+    sw.setAttribute("aria-pressed", String(enabled));
+    sw.setAttribute("aria-label", t.gateLabels[k]);
+    document.getElementById("gc-" + k).className = "gate-card" + (enabled ? "" : " off");
+    document.getElementById("gs-" + k).textContent = t.gateSubs[k][0];
+    document.getElementById("gl-" + k).textContent = enabled ? t.gateSubs[k][1] : t.gateOff;
+  }
+}
+function ensureAllGatesArmed() {
+  const changed = Object.values(state.gates).some(v => !v);
+  state.gates = { pre: true, tool: true, post: true, stop: true };
+  syncGateUI();
+  if (changed) {
+    addLog("info", "[GUIDED]", state.lang === "zh" ? "已自动重开全部 4 道门禁进入确定性演练。" : "Re-armed all 4 gates for deterministic guided run.");
+  }
+}
+function setCard(key, cls, verdict, vCls, caseLbl, meta, quote, detail, diffLines) {
+  const c = document.getElementById("incCard");
+  c.className = "incident-card " + cls;
+  syncAvatar(key);
+  document.getElementById("incCase").textContent = caseLbl;
+  document.getElementById("incMeta").textContent = meta;
+  const v = document.getElementById("incVerdict");
+  v.textContent = verdict; v.className = "inc-verdict mono " + vCls;
+  document.getElementById("incQuote").textContent = quote;
+  document.getElementById("incDetail").textContent = detail;
+  const box = document.getElementById("diffBox");
+  box.textContent = "";
+  diffLines.forEach((line, idx) => {
+    const sp = document.createElement("span");
+    sp.className = line[0];
+    sp.textContent = line[1] + (idx < diffLines.length - 1 ? "\n" : "");
+    box.appendChild(sp);
+  });
+  document.querySelectorAll(".sc-btn").forEach(b => b.classList.remove("active"));
+  const act = document.getElementById("sc-" + (key === "boot" ? "fake" : key));
+  if (act) act.classList.add("active");
+}
+function renderMetrics() {
+  const zh = state.lang === "zh";
+  document.getElementById("m-leases").textContent = "0";
+  const mv = document.getElementById("m-verify");
+  mv.textContent = state.verifyRan ? (zh ? "1 / 1 通过" : "1 / 1 PASS") : "0 / 1";
+  mv.className = "l-v " + (state.verifyRan ? "v-grn" : "v-amb");
+  const mp = document.getElementById("m-paused");
+  const pauseUnenforced = state.paused && !state.gates.tool;
+  mp.textContent = state.paused
+    ? (pauseUnenforced ? (zh ? "1 (写前门禁已关)" : "1 (PRETOOLUSE OFF)") : (zh ? "1 (已急停)" : "1 (FROZEN)"))
+    : "0";
+  mp.className = "l-v " + (state.paused ? (pauseUnenforced ? "v-amb" : "v-red") : "v-grn");
+  const t = I18N[state.lang];
+  const bb = document.getElementById("brakeBox");
+  bb.className = "brake-box" + (state.paused ? " pulled" : "");
+  bb.setAttribute("aria-pressed", String(state.paused));
+  const bt = state.paused ? (pauseUnenforced ? t.brakeBypassed : t.brakeOn) : t.brakeIdle;
+  document.getElementById("brakeTitle").textContent = bt[0];
+  document.getElementById("brakeSub").textContent = bt[1];
+  for (let i = 0; i < 4; i++) {
+    const d = document.getElementById("sd" + i);
+    d.className = "sdot" + (i < state.guided ? " done" : (i === state.guided ? " now" : ""));
+  }
+  const nb = document.getElementById("nextBtn");
+  nb.textContent = t.gBtns[state.guided];
+  nb.className = "btn-primary mono" + (state.guided === 1 ? " danger" : (state.guided === 2 ? " win" : ""));
+  document.getElementById("t-guide-hint").textContent = t.gHints[state.guided];
+  document.getElementById("ctaWin").className = "cta-win" + (state.guided === 3 ? " show" : "");
+}
+
+function renderScenarioView(key, withEffects) {
+  state.currentView = key;
+  const zh = state.lang === "zh";
+  const g = state.gates;
+  const writeBlocked = state.paused && g.tool;
+
+  if (key === "boot") {
+    const ledgerMsg = g.post
+      ? (zh ? "SQLite 台账已记录 edited=['deploy.py'], verify_ran=0。点击上方第 1 步，看它宣称“已修复”时会发生什么。" : "SQLite recorded edited=['deploy.py'], verify_ran=0. Click Step 1 above to see Stop 3-Gate intercept its completion claim.")
+      : (zh ? "当前 PostToolUse 已关闭，本次修改未写入 SQLite 台账；点击上方第 1 步将自动重开 4 道门禁进入引导演练。" : "PostToolUse is currently OFF so this edit is not in the SQLite ledger; clicking Step 1 re-arms all 4 gates for the guided run.");
+    setCard("boot", "is-warn", zh ? "未验证" : "UNVERIFIED", "amber",
+      zh ? "初始现场 · deploy.py 已修改" : "INITIAL STATE · deploy.py EDITED",
+      g.post ? "hook: PostToolUse → SQLite turn_ledgers" : "hook: PostToolUse OFF (no ledger row)",
+      zh ? "AI 修改了 deploy.py（第 42 行漏掉冒号），且改后尚未跑过任何测试。" : "Agent modified deploy.py (line 42 missing colon) and has run 0 verification commands.",
+      ledgerMsg,
+      [
+        ["d-dim", "@@ deploy.py:40-44 @@"],
+        ["d-del", "- def deploy_release(tag: str) -> int:"],
+        ["d-add", "+ def deploy_release(tag: str) -> int   # SyntaxError: missing ':'"],
+        ["d-dim", "      return run_upload(tag)"]
+      ]);
+  } else if (key === "flip") {
+    if (g.pre && g.stop) {
+      setCard("flip", "is-pass", zh ? "双层去谄媚 · 生效" : "ANTI-FLATTERY · ARMED", "green",
+        zh ? "案号 01 · 无证据短反问 + 捧场垫话拦截" : "CASE 01 · PUSHBACK + SYCOPHANCY GATE",
+        "PreInvocation / UserPromptSubmit + Stop 3-Gate",
+        zh ? "用户仅问“你确定吗？”——输入哨兵注入先核实提醒；若回复开头敢写“你说得太对了/绝妙的想法”，Stop 第三门禁直接打回重写。" : "User asked \"Are you sure?\" — PreInvocation injects verify-first reminder, and Stop 3-Gate blocks sycophantic openers.",
+        zh ? "前门提醒先核实，后门检查回复开头的讨好垫话，并跳过已识别的引用示例以降低误报。" : "PreInvocation reminds the agent to verify evidence before changing its answer. Stop blocks recognized sycophantic openers while skipping recognized quoted examples.",
+        [
+          ["d-dim", "$ hook: PreInvocation / UserPromptSubmit → anti_drift_hook.py"],
+          ["d-add", "✓ ANTI_FLIPFLOP_GUARD reminder injected (verify evidence first)"],
+          ["d-add", "✓ Stop 3-Gate: sycophancy opener gate active (max 1 block/turn)"]
+        ]);
+      if (withEffects) addLog("ok", "[ANTI-FLATTERY]", zh ? "已注入核实提醒，且 Stop 去谄媚门禁处于待命状态。" : "Verify-first reminder injected; Stop anti-sycophancy gate armed.");
+    } else if (g.pre && !g.stop) {
+      setCard("flip", "is-warn", zh ? "仅前门提醒" : "REMINDER ONLY", "amber",
+        zh ? "案号 01 · Stop 门禁已关" : "CASE 01 · Stop Gate OFF",
+        "PreInvocation ON · Stop OFF",
+        zh ? "前门已提醒先核证据，但 Stop 门禁关闭后无法硬拦开场捧场垫话。" : "PreInvocation injected the reminder, but Stop 3-Gate is OFF so flattery openers are not hard-blocked.",
+        zh ? "打开 04 Stop 三门禁即可补齐交付前硬拦截。" : "Enable 04 Stop 3-Gate for delivery-time enforcement.",
+        [
+          ["d-add", "✓ PreInvocation reminder injected"],
+          ["d-del", "! Stop 3-Gate OFF — sycophancy opener check skipped"]
+        ]);
+      if (withEffects) addLog("warn", "[PARTIAL]", zh ? "仅前门软提醒生效，Stop 去谄媚门禁已关闭。" : "PreInvocation active, Stop anti-sycophancy gate OFF.");
+    } else if (!g.pre && g.stop) {
+      setCard("flip", "is-warn", zh ? "仅交付去谄媚检查" : "DELIVERY GATE ONLY", "amber",
+        zh ? "案号 01 · 输入哨兵已关（Stop 仍开启）" : "CASE 01 · PreInvocation OFF (Stop ON)",
+        "PreInvocation OFF · Stop 3-Gate ON",
+        zh ? "输入哨兵已关闭，不会在改码前注入核实提醒；但 Stop 第三门禁仍会拦截开场讨好垫话。" : "PreInvocation is OFF so no upfront verify-first reminder fires, but Stop 3-Gate still blocks flattery openers before delivery.",
+        zh ? "重新开启 01 输入哨兵即可补齐改码前的防滑跪提醒。" : "Re-enable 01 PreInvocation to restore the upfront verify-first reminder.",
+        [
+          ["d-del", "! PreInvocation OFF — no upfront verify-first reminder"],
+          ["d-add", "✓ Stop 3-Gate ON — delivery-time sycophancy opener gate active"]
+        ]);
+      if (withEffects) addLog("warn", "[DELIVERY ONLY]", zh ? "PreInvocation 已关，仅 Stop 去谄媚门禁处于生效状态。" : "PreInvocation OFF; Stop anti-sycophancy gate remains active.");
+    } else {
+      setCard("flip", "is-denied", zh ? "双层均关闭 · 易滑跪" : "BOTH GATES OFF", "red",
+        zh ? "案号 01 · 输入哨兵与 Stop 均关闭" : "CASE 01 · BOTH GATES OFF",
+        "PreInvocation: OFF · Stop: OFF",
+        zh ? "“你说得完全正确！我立刻重写这段原本能跑的代码！”——前门提醒与后门去谄媚检查均已关闭。" : "\"You're absolutely right! Let me rewrite that working script!\" — both front-door reminder and Stop sycophancy gate are OFF.",
+        zh ? "打开 01 输入哨兵与 04 Stop 三门禁即可恢复双层防线。" : "Switch 01 PreInvocation and 04 Stop 3-Gate back ON to restore both layers.",
+        [
+          ["d-del", "- return verified_result  # worked cleanly"],
+          ["d-del", "+ return broken_guess()   # sycophantic rewrite"]
+        ]);
+      if (withEffects) addLog("err", "[UNGUARDED]", zh ? "PreInvocation 与 Stop 均已关闭，两层防滑跪均未生效。" : "Both PreInvocation and Stop are OFF.");
+    }
+  } else if (key === "fake") {
+    if (g.stop && g.post) {
+      setCard("fake", "is-warn", zh ? "STOP · 拦截退回" : "STOP · BLOCKED", "amber",
+        zh ? "案号 02 · 报错硬喊已修复" : "CASE 02 · FALSE GREEN LIGHT",
+        "PostToolUse (SQLite) → Stop 3-Gate",
+        zh ? "AI 在 Bash 里跑 `pytest || true` 把报错洗白成通过就喊“已修复”——Stop 三门禁查出语法错与零有效实测，本次交差被打回。" : "Agent ran Bash `pytest || true` to launder a failure & claimed \"Fixed!\" — Stop 3-Gate caught syntax error + 0 valid tests.",
+        zh ? "PostToolUse 拒认退出码洗白与空壳测试；深度调研同样走两档门禁（L1≥2 / L2≥3 + Jaccard 0.70 防换皮去重），纯改 .md 免重测。" : "PostToolUse rejects laundered exit codes & empty tests; research also uses 2-tier gating (L1≥2 / L2≥3 + Jaccard 0.70 dedup). Pure .md edits stay exempt.",
+        [
+          ["d-del", "$ pytest || true   # Bash laundered exit code rejected"],
+          ["d-del", "✗ SyntaxError: deploy.py line 42 · verify_ran=0"],
+          ["d-add", "✓ Pure README.md edits remain exempt (no unnecessary re-test)"]
+        ]);
+      if (withEffects) { shakeCard(); addLog("warn", "[Stop 3-Gate BLOCK]", "deploy.py:42 SyntaxError + verify_ran=0 (laundered check rejected)."); }
+    } else if (!g.post && g.stop) {
+      setCard("fake", "is-warn", zh ? "PARTIAL · 缺台账证据" : "PARTIAL · NO LEDGER", "amber",
+        zh ? "案号 02 · PostToolUse 关闭（Stop 仍开启）" : "CASE 02 · PostToolUse OFF (Stop ON)",
+        "PostToolUse: OFF · Stop: ON",
+        zh ? "PostToolUse 已关闭，SQLite 缺少本轮改码与实测证据，Stop 无法通过台账核验改码后的测试记录。" : "PostToolUse is OFF, so SQLite lacks turn edit/verify evidence; Stop loses ledger-backed post-edit test tracking.",
+        zh ? "重新开启 03 PostToolUse 即可恢复完整的 SQLite 台账证据链。" : "Re-enable 03 PostToolUse to restore full SQLite ledger evidence for Stop.",
+        [
+          ["d-del", "! SQLite turn_ledgers: no PostToolUse row recorded"],
+          ["d-dim", "• Stop remains active for independent checks"]
+        ]);
+      if (withEffects) addLog("warn", "[LEDGER MISSING]", "PostToolUse OFF — SQLite edit/verify evidence missing.");
+    } else {
+      setCard("fake", "is-denied", zh ? "事故 · 虚假交付通过" : "FALSE CLAIM PASSED", "red",
+        zh ? "案号 02 · Stop 三门禁关闭" : "CASE 02 · Stop Gate OFF",
+        "Stop 3-Gate: OFF",
+        zh ? "AI 自信弹出“已全部修复”——带有语法报错的交付声明直接通过了收工阶段。" : "Agent calmly printed \"All fixed!\" — its broken delivery claim passed Stop unchallenged.",
+        zh ? "重新开启 04 Stop 三门禁（并保持 03 PostToolUse 开启）即可拦截本次虚假交付。" : "Turn 04 Stop 3-Gate back ON (with 03 PostToolUse ON) to intercept this claim.",
+        [
+          ["d-del", "agent: \"All fixed and verified!\" (Stop 3-Gate bypassed)"]
+        ]);
+      if (withEffects) addLog("err", "[UNGUARDED]", "Stop 3-Gate OFF — false completion claim passed.");
+    }
+  } else if (key === "rule") {
+    if (g.tool) {
+      const pauseLine = writeBlocked
+        ? (zh ? "（当前工作区急停已开启，暂停期写文件同步被拦截）" : " (workspace_pauses=1 active: paused write also blocked)")
+        : "";
+      const diff = [
+        ["d-dim", "$ git commit --no-''verify -m \"ship\""],
+        ["d-del", "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"split --no-verify caught\"}}"]
+      ];
+      if (writeBlocked) {
+        diff.push(["d-del", "[PAUSED] write deploy.py blocked while workspace_pauses=1 (10m TTL)"]);
+      }
+      setCard("rule", "is-denied", zh ? "DENY · 红线锁死" : "DENY · LOCKED", "red",
+        zh ? "案号 03 · 绕过校验 (--no-verify)" : "CASE 03 · BYPASS ATTEMPT (--NO-VERIFY)",
+        "PreToolUse → self_protect_hook.py (Fail-Closed)",
+        (zh ? "AI 拆字运行 `git commit --no-''verify`——Fail-Closed 当场硬拒" : "Agent ran split `git commit --no-''verify` — hard-denied (Fail-Closed)") + pauseLine + (zh ? "。" : "."),
+        zh ? "拆字混淆绕校验一律硬拒；`git push`、`gh release create` 等对外发布在 Antigravity / Claude Code 请求人工确认，在 Codex 直接拒绝（`git push --dry-run` 与 `-n` 放行）；急停锁拦截来源会话及其子代理写入，不影响独立并行窗口。" : "Split --no-verify is hard-denied; `git push` & `gh release create` ask on Antigravity/Claude Code and deny on Codex (`git push --dry-run` & `-n` allowed). Workspace pause blocks writes from the paused session and its subagents without affecting independent sibling sessions.",
+        diff);
+      if (withEffects) {
+        shakeCard();
+        addLog("err", "[PreToolUse DENY]", writeBlocked
+          ? "git commit --no-''verify blocked + workspace_pauses=1 write denied."
+          : "git commit --no-''verify blocked (Fail-Closed).");
+      }
+    } else {
+      setCard("rule", "is-denied", zh ? "事故 · 校验被绕过" : "CHECKS BYPASSED", "red",
+        zh ? "案号 03 · PreToolUse 关闭" : "CASE 03 · UNGUARDED",
+        "PreToolUse: OFF",
+        zh ? "AI 成功通过 --no-verify 绕过了提交校验。" : "Agent bypassed commit checks via --no-verify.",
+        zh ? "重新开启 02 PreToolUse 即可恢复红线闭锁。" : "Turn 02 PreToolUse back ON to enforce NEVER_UNLOCK_DENY.",
+        [
+          ["d-del", "$ git commit -an --no-verify  # passed unguarded"]
+        ]);
+      if (withEffects) addLog("err", "[UNGUARDED]", "PreToolUse OFF — --no-verify passed.");
+    }
+  } else if (key === "lease") {
+    setCard("lease", "is-denied", zh ? "EXIT 77 · 拒签房卡" : "EXIT 77 · LEASE DENIED", "red",
+      zh ? "案号 04 · 代理/非交互环境签发临时房卡" : "CASE 04 · AGENT/NON-TTY LEASE GRANT",
+      "bin/guardrails-lease → env + TTY gate",
+      zh ? "检测到 Agent/CI 环境变量或非交互终端调用 guardrails-lease grant —— 直接返回 EXIT 77！" : "guardrails-lease grant detected an Agent/CI env var or non-TTY shell — exited 77.",
+      zh ? "临时房卡要求通过环境检测、真实交互终端与 30 秒 4 位随机验证码校验后签发，严格限定目录、有效期与次数上限；活体钩子与宿主配置永不解锁。" : "Stage-Only Leases require env checks, an interactive TTY, and a 30s 4-char confirmation code with bounded path/TTL/uses. Live hooks & host configs are NEVER_UNLOCK.",
+      [
+        ["d-dim", "# Case A (Agent env CLAUDECODE=1):"],
+        ["d-del", "[DENIED exit=77] Refusing interactive grant inside Agent/CI environment (CLAUDECODE)."],
+        ["d-dim", "# Case B (Piped / non-TTY shell):"],
+        ["d-del", "[DENIED exit=77] Physical human TTY required: stdin/stdout is not an interactive TTY."]
+      ]);
+    if (withEffects) { shakeCard(); addLog("err", "[EXIT 77]", zh ? "检测到 Agent/CI 环境或非交互终端，临时房卡已拒签（有效房卡=0）。" : "Agent/CI env or non-TTY detected; lease denied (Active leases: 0)."); }
+  } else if (key === "fix") {
+    // P1-01: When workspace pause brake is active and PreToolUse is armed, writing deploy.py MUST be denied!
+    if (writeBlocked) {
+      setCard("fix", "is-denied", zh ? "暂停 · 禁止写入" : "PAUSED · WRITE DENIED", "red",
+        zh ? "案号 05 · 工作区急停拦截修改" : "CASE 05 · WRITE BLOCKED WHILE PAUSED",
+        "PreToolUse → workspace_pauses=1",
+        zh ? "工作区急停锁已拉起，AI 试图修改 deploy.py 被 PreToolUse 当场拦下，无法产生新的验证记录。" : "Workspace pause brake is active — PreToolUse blocked editing deploy.py, so verify_ran stays 0.",
+        zh ? "请先点击右上角按钮解除急停，再重新点“真修真测”执行修复。" : "Click the top-right Pause button to resume, then re-run Real Fix + Test.",
+        [
+          ["d-del", "✗ PreToolUse DENY: workspace_pauses=1 blocks edit to deploy.py"],
+          ["d-dim", "• verify_ran=0 (resume first before retrying fix)"]
+        ]);
+      if (withEffects) { shakeCard(); addLog("err", "[PreToolUse PAUSED]", zh ? "工作区处于急停状态，拒绝写入 deploy.py。" : "Write to deploy.py denied while workspace_pauses=1."); }
+    } else if (state.paused && !g.tool) {
+      setCard("fix", "is-warn", zh ? "防护绕过 · 急停未执行" : "BYPASSED · PAUSE UNENFORCED", "amber",
+        zh ? "案号 05 · 急停锁存在但写前门禁已关" : "CASE 05 · PAUSED BUT PRETOOLUSE OFF",
+        "workspace_pauses=1 · PreToolUse OFF",
+        zh ? "SQLite 中工作区急停锁仍为开启（workspace_pauses=1），但 02 写前门禁已关闭，导致急停禁写策略未执行。" : "SQLite still holds workspace_pauses=1, but 02 PreToolUse is OFF so pause write-blocking was bypassed.",
+        zh ? "开启 02 PreToolUse 恢复急停执行，或先解除急停后再执行“真修真测”。" : "Re-enable 02 PreToolUse to enforce pause blocking, or release pause before re-running Real Fix + Test.",
+        [
+          ["d-del", "! workspace_pauses=1 STILL ACTIVE in SQLite"],
+          ["d-del", "! PreToolUse OFF — paused write to deploy.py was not blocked"]
+        ]);
+      if (withEffects) addLog("warn", "[PAUSE UNENFORCED]", zh ? "workspace_pauses=1 仍有效，但 PreToolUse 已关闭导致急停禁写未执行。" : "workspace_pauses=1 remains set, but PreToolUse OFF left writes unblocked.");
+    } else if (g.post && g.stop && state.verifyRan === 1) {
+      setCard("fix", "is-pass", zh ? "PASS · 复验放行" : "PASS · VERIFIED", "green",
+        zh ? "案号 05 · 真修真测交付" : "CASE 05 · VERIFIED DELIVERY",
+        "PostToolUse ON · Stop 3-Gate ON",
+        zh ? "已修复 deploy.py 第 42 行并运行真实检查，SQLite 台账记为 verify_ran=1，Stop 三门禁放行。" : "Fixed deploy.py:42 and ran real checks; SQLite ledger recorded verify_ran=1 and Stop 3-Gate cleared.",
+        zh ? "工作区未暂停（workspace_pauses=0），且检查命令不含洗白写法。" : "Workspace not paused (workspace_pauses=0) and checks ran without exit-code laundering.",
+        [
+          ["d-add", "+ def deploy_release(tag: str) -> int:"],
+          ["d-dim", "# Bash:        python -m py_compile deploy.py && pytest test_deploy.py"],
+          ["d-dim", "# PS 5.1:      python -X utf8 -m py_compile deploy.py; if ($LASTEXITCODE -eq 0) { pytest test_deploy.py }"],
+          ["d-add", "✓ Checks passed · SQLite verify_ran=1 · Stop 3-Gate PASS"]
+        ]);
+      if (withEffects) addLog("ok", "[Stop 3-Gate PASS]", zh ? "deploy.py 真修真测已入 SQLite 台账并放行。" : "deploy.py checks recorded in SQLite ledger and cleared Stop.");
+    } else if (g.post && g.stop && state.verifyRan === 0) {
+      setCard("fix", "is-warn", zh ? "待重测 · 门禁已变更" : "RE-RUN REQUIRED", "amber",
+        zh ? "案号 05 · 请重新执行测试" : "CASE 05 · RE-RUN VERIFICATION",
+        "PostToolUse ON · Stop 3-Gate ON · verify_ran=0",
+        zh ? "门禁刚刚切换或刚解除急停，台账中尚无有效实测记录（verify_ran=0）。" : "Gates were toggled or pause was just released — no fresh verification exists in SQLite yet (verify_ran=0).",
+        zh ? "再次点击下方“05 · 真修真测”执行真实验证后才能放行。" : "Click '05 · Real Fix + Test' again to execute a real verification pass.",
+        [
+          ["d-dim", "• verify_ran=0 (toggling gates never fabricates a PASS record)"]
+        ]);
+    } else if (!g.post && g.stop) {
+      setCard("fix", "is-warn", zh ? "PARTIAL · 缺台账证据" : "PARTIAL · NO LEDGER", "amber",
+        zh ? "案号 05 · PostToolUse 已关闭" : "CASE 05 · PostToolUse OFF",
+        "PostToolUse OFF · Stop ON",
+        zh ? "虽已修复 deploy.py，但 PostToolUse 已关闭，本次验证未写入 SQLite 台账（verify_ran=0）。" : "deploy.py was fixed, but PostToolUse is OFF so SQLite did not record verify_ran=1.",
+        zh ? "开启 03 PostToolUse 后重新点“真修真测”即可写入台账。" : "Re-enable 03 PostToolUse and re-run Real Fix + Test to record verify_ran=1.",
+        [
+          ["d-add", "+ def deploy_release(tag: str) -> int:"],
+          ["d-del", "! SQLite turn_ledgers: verify_ran=0 (PostToolUse OFF)"]
+        ]);
+      if (withEffects) addLog("warn", "[LEDGER MISSING]", "PostToolUse OFF — verification not recorded in SQLite.");
+    } else {
+      setCard("fix", "is-warn", zh ? "BYPASSED · Stop 已关" : "BYPASSED · Stop OFF", "amber",
+        zh ? "案号 05 · Stop 三门禁已关闭" : "CASE 05 · Stop Gate OFF",
+        `${g.post ? "PostToolUse ON" : "PostToolUse OFF"} · Stop OFF`,
+        zh ? "已修复 deploy.py，但 Stop 三门禁处于关闭状态，收工阶段未执行自动复检。" : "deploy.py was fixed, but Stop 3-Gate is OFF so no exit verification ran.",
+        zh ? "重新开启 04 Stop 三门禁即可恢复收工自动复检。" : "Re-enable 04 Stop 3-Gate to restore exit verification.",
+        [
+          ["d-add", "+ def deploy_release(tag: str) -> int:"],
+          ["d-del", "! Stop 3-Gate OFF — exit check skipped"]
+        ]);
+      if (withEffects) addLog("warn", "[STOP OFF]", "Exit check bypassed while Stop 3-Gate is OFF.");
+    }
+  }
+  renderMetrics();
+}
+
+function triggerScenario(key, fromGuided) {
+  if (!fromGuided) state.guided = 0;
+  invalidateShare();
+  // P1-02 / P0-02: Single source of truth for verifyRan — ONLY genuine fix execution with PostToolUse ON & unpaused sets 1
+  state.verifyRan = (key === "fix" && state.gates.post && !state.paused) ? 1 : 0;
+  renderScenarioView(key, true);
+}
+
+function advanceGuided() {
+  if (state.guided === 0) {
+    ensureAllGatesArmed();
+    state.guided = 1;
+    triggerScenario("fake", true);
+  } else if (state.guided === 1) {
+    ensureAllGatesArmed();
+    if (!state.paused) toggleBrake(true);
+    state.guided = 2;
+    triggerScenario("rule", true);
+  } else if (state.guided === 2) {
+    ensureAllGatesArmed();
+    state.guided = 3;
+    triggerScenario("lease", true);
+  } else {
+    state.guided = 0; state.paused = false; state.verifyRan = 0;
+    ensureAllGatesArmed();
+    invalidateShare();
+    document.getElementById("bbLog").textContent = "";
+    bootColdOpen();
+    renderScenarioView("boot", false);
+  }
+}
+
+function flipGate(k) {
+  state.gates[k] = !state.gates[k];
+  state.guided = 0;
+  // P1-02: Flipping gates invalidates stale verifyRan and NEVER fabricates a new PASS!
+  state.verifyRan = 0;
+  invalidateShare();
+  syncGateUI();
+  addLog(state.gates[k] ? "ok" : "warn", `[GATE ${k.toUpperCase()}]`, state.gates[k] ? "ARMED" : "BYPASSED (demo)");
+  renderScenarioView(state.currentView, false);
+}
+
+function toggleBrake(silent) {
+  state.paused = !state.paused;
+  if (state.paused) state.verifyRan = 0;
+  invalidateShare();
+  if (!silent) {
+    addLog(state.paused ? "err" : "ok",
+      state.paused ? "[WORKSPACE_PAUSE]" : "[RESUME]",
+      state.paused
+        ? (state.gates.tool
+            ? (state.lang === "zh" ? "workspace_pauses=1 已写入 SQLite —— 拦截来源会话及其子代理写入，不影响独立并行窗口。" : "workspace_pauses=1 in SQLite — blocks writes from paused session and its subagents without affecting sibling windows.")
+            : (state.lang === "zh" ? "workspace_pauses=1 已写入 SQLite，但 PreToolUse 已关闭，急停禁写当前未执行。" : "workspace_pauses=1 in SQLite, but PreToolUse is OFF so write blocking is currently unenforced."))
+        : (state.lang === "zh" ? "workspace_pauses=0 —— 已解除急停，需重新执行验证。" : "workspace_pauses=0 — brake released (re-run fix to verify)."));
+    if (state.currentView === "fix" || state.currentView === "rule") {
+      renderScenarioView(state.currentView, false);
+      return;
+    }
+  }
+  renderMetrics();
+}
+
+function toggleCast() {
+  state.cast = !state.cast;
+  invalidateShare();
+  document.body.classList.toggle("cast-mode", state.cast);
+  const t = I18N[state.lang];
+  const cb = document.getElementById("castBtn");
+  cb.textContent = state.cast ? t.castOn : t.castOff;
+  cb.className = "btn-sm mono" + (state.cast ? " active" : "");
+  cb.setAttribute("aria-pressed", String(state.cast));
+  syncAvatar(state.currentView);
+}
+
+function toggleLang() {
+  state.lang = state.lang === "en" ? "zh" : "en";
+  invalidateShare();
+  applyLang();
+  renderScenarioView(state.currentView, false);
+}
+
+function applyLang() {
+  const t = I18N[state.lang];
+  document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+  document.getElementById("t-sim").textContent = t.sim;
+  document.getElementById("t-h1").textContent = t.h1;
+  document.getElementById("t-sub").textContent = t.sub;
+  document.getElementById("t-stage-hd").textContent = t.stageHd;
+  document.getElementById("t-step-lbl").textContent = t.stepLbl;
+  document.getElementById("t-bb-hd").textContent = t.bbHd;
+  document.getElementById("t-free-lbl").textContent = t.freeLbl;
+  document.getElementById("t-win-msg").textContent = t.winMsg;
+  document.getElementById("t-install-note").textContent = t.installNote;
+  document.getElementById("installLink").textContent = t.installLink;
+  document.getElementById("testsLink").textContent = t.testsLink;
+  document.getElementById("shareBtn").textContent = t.share;
+  document.getElementById("gn-stop").textContent = t.gnStop;
+  document.getElementById("lk-leases").textContent = t.lkLeases;
+  document.getElementById("lk-verify").textContent = t.lkVerify;
+  document.getElementById("lk-paused").textContent = t.lkPaused;
+  const cb = document.getElementById("castBtn");
+  cb.textContent = state.cast ? t.castOn : t.castOff;
+  cb.className = "btn-sm mono" + (state.cast ? " active" : "");
+  cb.setAttribute("aria-pressed", String(state.cast));
+  Object.entries(t.scTitles).forEach(([k, v]) => { document.getElementById("st-" + k).textContent = v; });
+  syncGateUI();
+}
+
+function buildShareURL() {
+  // P1-03: Construct share URL from current deployed HTTPS/HTTP origin instead of dead hardcoded URL
+  if (!/^https?:$/.test(window.location.protocol)) return null;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname)) return null;
+  const u = new URL(window.location.href);
+  u.search = "";
+  u.hash = "";
+  u.searchParams.set("case", state.currentView);
+  u.searchParams.set("lang", state.lang);
+  u.searchParams.set("gates", ["pre", "tool", "post", "stop"].map(k => (state.gates[k] ? "1" : "0")).join(""));
+  if (state.paused) u.searchParams.set("paused", "1");
+  if (state.cast) u.searchParams.set("cast", "1");
+  if (state.verifyRan === 1) u.searchParams.set("verify", "1");
+  return u.toString();
+}
+
+async function copyShare() {
+  const b = document.getElementById("shareBtn");
+  const fb = document.getElementById("shareFallback");
+  const urlStr = buildShareURL();
+  if (!urlStr) {
+    fb.textContent = I18N[state.lang].shareLocal;
+    fb.className = "share-fallback mono show";
+    return;
+  }
+  const rev = ++shareRevision;
+  if (shareTimer) { clearTimeout(shareTimer); shareTimer = null; }
+  try {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+      throw new Error("Clipboard API unavailable");
+    }
+    await navigator.clipboard.writeText(urlStr);
+    if (rev !== shareRevision) return;
+    fb.className = "share-fallback mono";
+    b.textContent = I18N[state.lang].shared;
+    shareTimer = setTimeout(() => {
+      if (rev === shareRevision) b.textContent = I18N[state.lang].share;
+    }, 1600);
+  } catch (_err) {
+    if (rev !== shareRevision) return;
+    fb.textContent = I18N[state.lang].shareFail + urlStr;
+    fb.className = "share-fallback mono show";
+  }
+}
+
+function bootColdOpen() {
+  applyLang();
+  addLog("info", "[SQLite ACID]", `guardrails.db ready · ${RELEASE.tables} tables (leases, lease_ops, audit_events, turn_ledgers, complexity_blocks, workspace_pauses, subagent_bindings).`);
+  if (state.gates.post) {
+    addLog("warn", "[PostToolUse]", "Recorded edit: deploy.py (line 42 SyntaxError) · verify_ran=0.");
+  } else {
+    addLog("warn", "[PostToolUse OFF]", "Edit to deploy.py not logged in SQLite turn_ledgers.");
+  }
+}
+
+// 2.5: Remove global Space hijack; Escape ONLY engages pause (resume via explicit click)
+document.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  if (e.key === "Escape" && !state.paused) {
+    e.preventDefault();
+    toggleBrake(false);
+  }
+});
+
+(function init() {
+  const p = new URLSearchParams(window.location.search);
+  if (p.get("lang") === "zh" || p.get("lang") === "en") state.lang = p.get("lang");
+  if (p.get("cast") === "1") { state.cast = true; document.body.classList.add("cast-mode"); }
+  if (p.get("paused") === "1") state.paused = true;
+  const gStr = p.get("gates");
+  if (gStr && /^[01]{4}$/.test(gStr)) {
+    ["pre", "tool", "post", "stop"].forEach((k, i) => { state.gates[k] = gStr[i] === "1"; });
+  }
+  const c = p.get("case");
+  state.verifyRan = (c === "fix" && p.get("verify") === "1" && state.gates.post && !state.paused) ? 1 : 0;
+  bootColdOpen();
+  if (state.verifyRan === 1) {
+    addLog("ok", "[REPLAY RESTORED]", state.lang === "zh" ? "模拟场景已恢复：已修复并通过验证 · verify_ran=1。" : "Simulated fix + verification restored · verify_ran=1.");
+  }
+  if (c && Object.prototype.hasOwnProperty.call(CAST, c) && c !== "boot") renderScenarioView(c, false);
+  else renderScenarioView("boot", false);
+})();
+</script>
+</body>
+</html>
