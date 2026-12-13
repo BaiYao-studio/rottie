@@ -2,7 +2,7 @@
 
 [![Cross-Platform CI](https://github.com/BaiYao-studio/rottie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![在线试玩](https://img.shields.io/badge/在线试玩-30秒看狗拆台-FF3B30)](https://baiyao-studio.github.io/rottie/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 [English](README.md) | 简体中文
 
@@ -118,4 +118,4 @@ rottie status
 
 ---
 
-基于 [MIT License](LICENSE) 开源 · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · **白耀 STUDIO** 出品。
+基于 [GPL-3.0 开源协议](LICENSE) 开源 · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · **白耀 STUDIO** 出品。

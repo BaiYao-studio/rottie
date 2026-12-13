@@ -2,7 +2,7 @@
 
 [![Cross-Platform CI](https://github.com/BaiYao-studio/rottie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![Try Live Demo](https://img.shields.io/badge/Try_Live-30s_Watchdog_Demo-FF3B30)](https://baiyao-studio.github.io/rottie/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 English | [简体中文](README_ZH.md)
 
@@ -118,4 +118,4 @@ The front page stays human. If you're an engineer or security-minded user who wa
 
 ---
 
-Open-sourced under the [MIT License](LICENSE) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · Built by **白耀 STUDIO**.
+Open-sourced under the [GPL-3.0 License](LICENSE) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · Built by **白耀 STUDIO**.

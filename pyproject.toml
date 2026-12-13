@@ -7,7 +7,7 @@ name = "rottie"
 version = "3.3.0"
 description = "Rottie — local zero-dependency watchdog for AI coding assistants (Claude Code, Codex, Antigravity): stops fake tests, flattery-bluffing, rogue edits, and accidental damage."
 readme = "README.md"
-license = "MIT"
+license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = []
