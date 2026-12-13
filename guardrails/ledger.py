@@ -902,7 +902,8 @@ def _classify_verify_segment(seg: str) -> tuple[bool, str]:
     if VERIFY_DISALLOWED_SYNTAX_RE.search(s):
         return False, "generic"
     try:
-        toks = shlex.split(s, posix=(os.name != "nt"))
+        use_posix = (os.name != "nt") and not bool(re.match(r'^["\']?(?:[A-Za-z]:\\|\.\.?\\)', s))
+        toks = shlex.split(s, posix=use_posix)
     except ValueError:
         # Fail-closed on unclosed quotes / malformed shell quoting
         return False, "generic"

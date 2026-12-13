@@ -1,0 +1,7 @@
+# Enforce LF on Unix shell scripts & POSIX launchers across all OS checkouts (including Windows CI)
+*.sh text eol=lf
+bin/ai-snap text eol=lf
+bin/guardrails-lease text eol=lf
+bin/guardrails-explain text eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
