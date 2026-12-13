@@ -793,15 +793,19 @@ def evaluate_complexity_and_research(
             result["degraded_reason"] = "missing_session_id"
 
     result["action"] = "warn"
+    warn_line = (
+        f"⚠️ **任务难度提醒**：本轮属 **{task_tier}** 级重活（命中：{reason_str}），"
+        f"当前模型为 `{model_seen or 'unknown'}`，建议视需要切换至更高推理档位。"
+    )
     result["model_notices"].append(
-        f"[COMPLEXITY_HINT] 本轮评估为 {task_tier}({score}分，档位差={mismatch_level}，命中：{reason_str})，当前模型 {model_seen or 'unknown'}({model_tier})。"
+        f"[COMPLEXITY_HINT]（首行必转告）本轮评估为 {task_tier}({score}分，档位差={mismatch_level}，命中：{reason_str})，"
+        f"当前模型 {model_seen or 'unknown'}({model_tier})。请在回复首行原样先向用户转告这句黄牌提醒，再继续回答：{warn_line}"
     )
     if host == "antigravity":
-        if not (prof is not None and prof.get("user_markdown_ok") is False):
-            result["user_card"] = (
-                f"⚠️ **任务难度提醒**：本轮属 **{task_tier}** 级重活（命中：{reason_str}），"
-                f"当前模型为 `{model_seen or 'unknown'}`，建议视需要切换至更高推理档位。"
-            )
+        # Only attach `metadata.user_markdown` when strictly verified (`is True`);
+        # unverified Desktop builds reject unknown `metadata` keys via protojson and fail open, dropping the whole step!
+        if prof is not None and prof.get("user_markdown_ok") is True:
+            result["user_card"] = warn_line
     elif host == "codex":
         codex_card_ok = (
             prof is not None

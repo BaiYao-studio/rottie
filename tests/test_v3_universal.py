@@ -818,6 +818,8 @@ class TestV3UniversalComplexityAndStopDualGate(unittest.TestCase):
         b_unk_dump = json.dumps(b_unk, ensure_ascii=False)
         self.assertIn("COMPLEXITY_HINT", b_unk_dump)
         self.assertIn("任务难度提醒", b_unk_dump)
+        # When user_markdown_ok is None/unverified, must NOT emit metadata.user_markdown (Desktop protojson drops it!)
+        self.assertNotIn("user_markdown", b_unk_dump)
 
     def test_stop_gate_blocks_sycophancy_openers_without_false_positives(self) -> None:
         bad_replies = [
