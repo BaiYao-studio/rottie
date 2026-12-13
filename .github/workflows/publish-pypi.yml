@@ -1,0 +1,86 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish built distributions to PyPI via Trusted Publishing"
+        type: boolean
+        default: false
+
+jobs:
+  build-and-smoke:
+    name: Build sdist/wheel & smoke-test in clean venv
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build frontend
+        run: python -m pip install --upgrade pip build
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Smoke-test wheel install and CLIs in clean venv
+        run: |
+          python -m venv /tmp/smoke-venv
+          /tmp/smoke-venv/bin/pip install --no-deps dist/*.whl
+          /tmp/smoke-venv/bin/rottie version
+          /tmp/smoke-venv/bin/agent-guardrails-kit version
+          /tmp/smoke-venv/bin/rottie explain --cmd "git commit --no-verify" --json > /tmp/explain_deny.json
+          python - <<'PYEOF'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("/tmp/explain_deny.json").read_text(encoding="utf-8"))
+          assert data["decision"] == "DENY", data
+          assert data["never_unlockable"] is True, data
+          assert data["rule_id"] == "GIT_BYPASS_DENY", data
+          PYEOF
+          mkdir -p /tmp/smoke-home/.gemini/config /tmp/smoke-home/.codex /tmp/smoke-home/.claude
+          /tmp/smoke-venv/bin/rottie install --home /tmp/smoke-home
+          python - <<'PYEOF'
+          import json
+          from pathlib import Path
+          hooks_json = Path("/tmp/smoke-home/.gemini/config/hooks.json")
+          raw = hooks_json.read_text(encoding="utf-8")
+          assert "/tmp/smoke-venv" not in raw, raw
+          assert "-I -S -X utf8" in raw, raw
+          parsed = json.loads(raw)
+          assert "agent-guardrails-kit" in parsed
+          PYEOF
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-artifacts
+          path: dist/
+
+  publish:
+    name: Publish to PyPI (Trusted Publishing)
+    needs: build-and-smoke
+    if: github.event_name == 'release' || inputs.publish == true
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/rottie
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-artifacts
+          path: dist/
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

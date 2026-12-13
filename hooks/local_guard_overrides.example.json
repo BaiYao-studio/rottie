@@ -8,5 +8,7 @@
   ],
   "high_cost_endpoints": [
     "(?:127\\.0\\.0\\.1|localhost):8188/prompt\\b"
-  ]
+  ],
+  "_extra_verify_commands_comment": "Optional regex list of custom project verify commands (e.g., \"^\\./scripts/test_all\\.sh(?:\\s|$)\"). Still subject to anti-laundering & hollow-flag checks.",
+  "extra_verify_commands": []
 }

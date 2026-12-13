@@ -64,6 +64,7 @@ for req in \
   "$CORE_SRC/secrets_scanner.py" \
   "$CORE_SRC/doctor.py" \
   "$CORE_SRC/snapshot.py" \
+  "$CORE_SRC/explain_cli.py" \
   "$HOOKS_SRC/anti_drift_hook.py" \
   "$HOOKS_SRC/self_protect_hook.py" \
   "$HOOKS_SRC/post_tool_ledger.py" \
@@ -75,6 +76,8 @@ for req in \
   "$BIN_SRC/guardrails-lease.cmd" \
   "$BIN_SRC/ai-snap" \
   "$BIN_SRC/ai-snap.cmd" \
+  "$BIN_SRC/guardrails-explain" \
+  "$BIN_SRC/guardrails-explain.cmd" \
   "$PROBES_SRC/probe_hosts.py" \
   "$SKILLS_SRC/deep-research/SKILL.md"; do
   if [ ! -f "$req" ]; then
@@ -104,12 +107,12 @@ copy_kit_core() {
   if [ ! -f "$target_dir/dual_guard_rules.json" ]; then
     cp "$HOOKS_SRC/dual_guard_rules.json" "$target_dir/dual_guard_rules.json"
   fi
-  cp "$BIN_SRC/guardrails-lease" "$BIN_SRC/guardrails-lease.cmd" "$BIN_SRC/ai-snap" "$BIN_SRC/ai-snap.cmd" "$target_dir/bin/"
+  cp "$BIN_SRC/guardrails-lease" "$BIN_SRC/guardrails-lease.cmd" "$BIN_SRC/ai-snap" "$BIN_SRC/ai-snap.cmd" "$BIN_SRC/guardrails-explain" "$BIN_SRC/guardrails-explain.cmd" "$target_dir/bin/"
   cp "$PROBES_SRC/probe_hosts.py" "$target_dir/probes/probe_hosts.py"
   if [ -f "$SCRIPTS_SRC/blind-review.py" ]; then
     cp "$SCRIPTS_SRC/blind-review.py" "$target_dir/blind-review.py"
   fi
-  chmod +x "$target_dir"/*.py "$target_dir/bin/guardrails-lease" "$target_dir/bin/ai-snap" "$target_dir/probes/probe_hosts.py"
+  chmod +x "$target_dir"/*.py "$target_dir/bin/guardrails-lease" "$target_dir/bin/ai-snap" "$target_dir/bin/guardrails-explain" "$target_dir/probes/probe_hosts.py"
 }
 
 merge_global_rule() {
@@ -170,6 +173,27 @@ if [ -d "$AGY_CFG" ]; then
   echo "[1/3] Detected Antigravity ($AGY_CFG)"
   AGY_KIT_DIR="$AGY_CFG/hooks/guardrails-kit"
   if [ "$APPEND_RULES_ONLY" -eq 0 ]; then
+    REPARSE_ERR=""
+    if ! REPARSE_ERR="$("$PY_BIN" -I -S -X utf8 - "$KIT_ROOT" "$AGY_KIT_DIR" <<'PYEOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+from guardrails.path_guard import assert_no_reparse_point_ancestry
+try:
+    assert_no_reparse_point_ancestry(sys.argv[2], allow_missing_leaf=True)
+except Exception as exc:
+    print(exc)
+    raise SystemExit(2)
+PYEOF
+    )"; then
+      echo "WARNING: Refused to wire Antigravity hooks.json because the hook install path contains an unsafe symlink / reparse point." >&2
+      echo "  Path:   $AGY_KIT_DIR" >&2
+      if [ -n "$REPARSE_ERR" ]; then
+        echo "  Detail: $REPARSE_ERR" >&2
+      fi
+      echo "  Why:    self_protect_hook.py fails closed with [UNTRUSTED_HOOK_ROOT] on symlinked paths, which would block all AI tool calls." >&2
+      echo "  Fix:    Install under a real non-symlinked directory (remove symlinks on ~/.gemini/config/hooks ancestry), or run ./install.sh --append-rules-only." >&2
+      exit 2
+    fi
     HOOKS_JSON="$AGY_CFG/hooks.json"
     if [ -f "$HOOKS_JSON" ]; then
       if ! "$PY_BIN" -I -S -X utf8 -c 'import json, sys; d = json.loads(open(sys.argv[1], encoding="utf-8-sig").read()); assert isinstance(d, dict)' "$HOOKS_JSON"; then
@@ -237,7 +261,7 @@ PYEOF
 fi
 
 # 2. Codex
-CODEX_DIR="$HOME_DIR/.codex"
+CODEX_DIR="${CODEX_HOME:-$HOME_DIR/.codex}"
 if [ -d "$CODEX_DIR" ]; then
   echo ""
   echo "[2/3] Detected Codex ($CODEX_DIR)"

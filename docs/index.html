@@ -249,14 +249,14 @@ body.cast-mode .avatar-badge img { display: block; }
   <div class="topbar">
     <div class="brand mono">
       <span class="brand-dot"></span>
-      <span>AGK-03 · AGENT GUARDRAILS v3.3</span>
+      <span>ROTTIE · LOCAL WATCHDOG v3.3</span>
       <span class="sim-pill" id="t-sim">Demo replay · Guardrails, not a sandbox (Python 3.10+ stdlib · Claude Code / Codex / Antigravity)</span>
     </div>
     <div class="top-actions">
       <button type="button" class="btn-sm mono" id="castBtn" aria-pressed="false" onclick="toggleCast()">Studio Cast: OFF</button>
       <button type="button" class="btn-sm mono" id="shareBtn" onclick="copyShare()">Share Scenario</button>
       <button type="button" class="btn-sm mono" id="langBtn" onclick="toggleLang()">中文 / EN</button>
-      <a class="btn-sm btn-star mono" href="https://github.com/BaiYao-studio/agent-guardrails-kit" target="_blank" rel="noopener">★ Star on GitHub</a>
+      <a class="btn-sm btn-star mono" href="https://github.com/BaiYao-studio/rottie" target="_blank" rel="noopener">★ Star on GitHub</a>
     </div>
     <div class="share-fallback mono" id="shareFallback"></div>
   </div>
@@ -360,7 +360,7 @@ body.cast-mode .avatar-badge img { display: block; }
       <div class="blackbox mono" id="bbLog" tabindex="0" aria-label="Guardrails event log"></div>
       <div class="cta-win" id="ctaWin">
         <span id="t-win-msg"></span>
-        <a class="btn-primary win mono" href="https://github.com/BaiYao-studio/agent-guardrails-kit" target="_blank" rel="noopener">★ Star on GitHub</a>
+        <a class="btn-primary win mono" href="https://github.com/BaiYao-studio/rottie" target="_blank" rel="noopener">★ Star on GitHub</a>
       </div>
     </div>
   </div>
@@ -368,8 +368,8 @@ body.cast-mode .avatar-badge img { display: block; }
   <div class="install-strip">
     <div class="mono" style="font-size:13px;color:var(--mid)" id="t-install-note">Python 3.10+ stdlib · Windows (install.ps1) &amp; macOS / Linux (install.sh) · MIT</div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <a class="btn-sm active mono" id="installLink" href="https://github.com/BaiYao-studio/agent-guardrails-kit#install--uninstall" target="_blank" rel="noopener">Install Guide (Win / macOS / Linux) ↗</a>
-      <a class="btn-sm mono" id="testsLink" href="https://github.com/BaiYao-studio/agent-guardrails-kit#verification--red-team-suite-107-tests" target="_blank" rel="noopener">107 Regression &amp; Red-Team Tests ↗</a>
+      <a class="btn-sm active mono" id="installLink" href="https://github.com/BaiYao-studio/rottie#bring-rottie-home-in-30-seconds" target="_blank" rel="noopener">Install Guide (Win / macOS / Linux) ↗</a>
+      <a class="btn-sm mono" id="testsLink" href="https://github.com/BaiYao-studio/rottie/blob/main/docs/architecture.md#verification--red-team-suite-155-tests" target="_blank" rel="noopener">155 Red-Team Tests ↗</a>
     </div>
   </div>
 </div>
@@ -377,7 +377,7 @@ body.cast-mode .avatar-badge img { display: block; }
 <script>
 const RELEASE = Object.freeze({
   version: "3.3",
-  tests: 107,
+  tests: 155,
   tables: 7,
   researchSimilarity: 0.70
 });
@@ -413,7 +413,7 @@ const I18N = {
     winMsg: "Replay finished cleanly. Active leases: 0. If these checks would help your workflow:",
     installNote: `Python 3.10+ stdlib · Windows (install.ps1) & macOS / Linux (install.sh) · ${RELEASE.tests} tests · MIT`,
     installLink: "Install Guide (Win / macOS / Linux) ↗",
-    testsLink: `${RELEASE.tests} Regression & Red-Team Tests ↗`,
+    testsLink: `${RELEASE.tests} Red-Team Tests ↗`,
     share: "Share Scenario", shared: "Scenario URL Copied ✓", shareFail: "Copy this URL manually: ",
     shareLocal: "Local preview — deploy to HTTPS Pages to share live links.",
     castOn: "Studio Cast: ON", castOff: "Studio Cast: OFF",

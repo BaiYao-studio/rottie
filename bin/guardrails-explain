@@ -1,0 +1,2 @@
+#!/usr/bin/env sh
+exec python3 -I -S -X utf8 "$(dirname "$0")/../guardrails/explain_cli.py" "$@"

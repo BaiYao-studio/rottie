@@ -1,0 +1,48 @@
+name: Feature Request
+description: Propose a new guardrail rule, CLI capability, or host adapter
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What recurring coding-agent failure mode, safety gap, or workflow friction does this solve?
+      placeholder: Describe the concrete scenario and why prompt-only instructions are insufficient.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_behavior
+    attributes:
+      label: Proposed Deterministic Behavior
+      description: Describe the exact trigger condition, target hook or CLI command, and expected decision (`deny`, `ask`/`force_ask`, advisory, or CLI behavior).
+      placeholder: |
+        Target component: (e.g., PreToolUse / Stop / ai-snap / guardrails-lease)
+        Trigger condition: ...
+        Expected decision: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: false_positives_and_deps
+    attributes:
+      label: False-Positive & Zero-Dependency Considerations
+      description: List benign developer commands or workflows that must NOT be blocked, and confirm whether this can be implemented with Python 3.10+ stdlib only (zero third-party packages, zero network calls in core).
+      placeholder: |
+        Benign cases that must stay allowed:
+        - ...
+
+        Zero-dependency feasibility:
+        - ...
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: target_hosts
+    attributes:
+      label: Relevant Host Clients / Components
+      options:
+        - label: Antigravity
+        - label: Claude Code
+        - label: Codex
+        - label: Standalone CLI (`ai-snap` / `guardrails-lease` / `doctor`)

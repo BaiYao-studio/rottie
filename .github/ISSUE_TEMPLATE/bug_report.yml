@@ -1,0 +1,82 @@
+name: Bug Report
+description: Report a bug, false positive, or unexpected hook/CLI behavior
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Security note:** Do **not** report exploitable guardrail bypasses or security vulnerabilities in a public issue. Use [GitHub Security Advisories](https://github.com/BaiYao-studio/rottie/security/advisories/new) instead.
+        > Please redact any real API keys, tokens, or personal local paths before submitting.
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: host_client
+    attributes:
+      label: Host Client
+      options:
+        - Antigravity
+        - Claude Code
+        - Codex
+        - Other / Standalone CLI
+    validations:
+      required: true
+
+  - type: textarea
+    id: runtime_versions
+    attributes:
+      label: Python & SQLite Versions
+      description: Run `python -c "import sys, sqlite3; print(sys.version.split()[0], sqlite3.sqlite_version)"` (or `python3`) and paste the output along with your kit version/commit.
+      placeholder: |
+        Kit version: v3.3.0
+        Python: 3.12.x
+        SQLite: 3.45.x
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Command or Payload
+      description: Provide the exact command, prompt, or hook JSON input that triggers the issue.
+      placeholder: |
+        # Example:
+        ./bin/ai-snap status --repo .
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Describe what you expected to happen and what actually happened. Include `guardrails-explain --json` output or hook stdout/stderr if available.
+      placeholder: |
+        Expected: ...
+        Actual: ...
+
+        guardrails-explain --json output (optional):
+        ```json
+        ```
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-Submission Checks
+      options:
+        - label: I have redacted any secrets, tokens, and private local file paths.
+          required: true
+        - label: This is not an exploitable security bypass (which belongs in Security Advisories).
+          required: true

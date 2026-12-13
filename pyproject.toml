@@ -1,0 +1,132 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rottie"
+version = "3.3.0"
+description = "Rottie — local zero-dependency watchdog for AI coding assistants (Claude Code, Codex, Antigravity): stops fake tests, flattery-bluffing, rogue edits, and accidental damage."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+authors = [
+  { name = "BaiYao STUDIO" },
+]
+keywords = [
+  "rottie",
+  "ai-agents",
+  "watchdog",
+  "guardrails",
+  "hooks",
+  "security",
+  "antigravity",
+  "codex",
+  "claude-code",
+  "snapshot",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.urls]
+Homepage = "https://github.com/BaiYao-studio/rottie"
+Repository = "https://github.com/BaiYao-studio/rottie"
+Issues = "https://github.com/BaiYao-studio/rottie/issues"
+
+[project.scripts]
+rottie = "guardrails.cli:main"
+agent-guardrails-kit = "guardrails.cli:main"
+guardrails-explain = "guardrails.explain_cli:main"
+guardrails-lease = "guardrails.lease_cli:main"
+ai-snap = "guardrails.snapshot:main"
+
+[tool.hatch.build]
+exclude = [
+  "hooks/.state",
+  "hooks/.state/**",
+  "hooks/local_guard_overrides.json",
+  "**/__pycache__",
+  "**/*.pyc",
+  "**/*.pyo",
+  "**/*.bak",
+  "**/*.bak-*",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["guardrails"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"hooks/anti_drift_hook.py" = "guardrails/_kit_data/hooks/anti_drift_hook.py"
+"hooks/self_protect_hook.py" = "guardrails/_kit_data/hooks/self_protect_hook.py"
+"hooks/post_tool_ledger.py" = "guardrails/_kit_data/hooks/post_tool_ledger.py"
+"hooks/stop_verify_gate.py" = "guardrails/_kit_data/hooks/stop_verify_gate.py"
+"hooks/dual_guard_evolve.py" = "guardrails/_kit_data/hooks/dual_guard_evolve.py"
+"hooks/audit_ai_bypasses.py" = "guardrails/_kit_data/hooks/audit_ai_bypasses.py"
+"hooks/dual_guard_rules.json" = "guardrails/_kit_data/hooks/dual_guard_rules.json"
+"hooks/local_guard_overrides.example.json" = "guardrails/_kit_data/hooks/local_guard_overrides.example.json"
+"bin/guardrails-lease" = "guardrails/_kit_data/bin/guardrails-lease"
+"bin/guardrails-lease.cmd" = "guardrails/_kit_data/bin/guardrails-lease.cmd"
+"bin/ai-snap" = "guardrails/_kit_data/bin/ai-snap"
+"bin/ai-snap.cmd" = "guardrails/_kit_data/bin/ai-snap.cmd"
+"bin/guardrails-explain" = "guardrails/_kit_data/bin/guardrails-explain"
+"bin/guardrails-explain.cmd" = "guardrails/_kit_data/bin/guardrails-explain.cmd"
+"probes/probe_hosts.py" = "guardrails/_kit_data/probes/probe_hosts.py"
+"scripts/blind-review.py" = "guardrails/_kit_data/scripts/blind-review.py"
+"skills/clean-handoff/SKILL.md" = "guardrails/_kit_data/skills/clean-handoff/SKILL.md"
+"skills/deep-research/SKILL.md" = "guardrails/_kit_data/skills/deep-research/SKILL.md"
+"templates/GLOBAL_RULES.md" = "guardrails/_kit_data/templates/GLOBAL_RULES.md"
+"templates/MULTI_MODEL_ROLES.md" = "guardrails/_kit_data/templates/MULTI_MODEL_ROLES.md"
+"LICENSE" = "guardrails/_kit_data/LICENSE"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/guardrails",
+  "/hooks",
+  "/bin",
+  "/probes",
+  "/scripts",
+  "/skills",
+  "/templates",
+  "/tests",
+  "/docs/index.html",
+  "/docs/architecture.md",
+  "/docs/architecture_zh.md",
+  "/docs/setup.md",
+  "/docs/setup_zh.md",
+  "/install.ps1",
+  "/install.sh",
+  "/uninstall.ps1",
+  "/uninstall.sh",
+  "/README.md",
+  "/README_ZH.md",
+  "/CHANGELOG.md",
+  "/SECURITY.md",
+  "/CONTRIBUTING.md",
+  "/LICENSE",
+  "/pyproject.toml",
+]
+exclude = [
+  "/hooks/.state",
+  "/hooks/.state/**",
+  "/hooks/local_guard_overrides.json",
+  "/docs/images",
+  "/docs/images/**",
+  "/docs/assets",
+  "/docs/assets/**",
+  "**/__pycache__",
+  "**/*.bak",
+  "**/*.bak-*",
+  "**/*.pyc",
+]

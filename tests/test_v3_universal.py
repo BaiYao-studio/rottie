@@ -36,7 +36,7 @@ def run_hook(
     extra_args: list[str] | None = None,
 ) -> dict:
     run_env = os.environ.copy()
-    for _ci_k in ("CI", "GITHUB_ACTIONS", "NONINTERACTIVE", "GUARDRAILS_AUTOMATION"):
+    for _ci_k in ("GUARDRAILS_AUTOMATION", "CI", "GITHUB_ACTIONS", "CODEX_CI", "NONINTERACTIVE"):
         run_env.pop(_ci_k, None)
     run_env.setdefault("AI_GUARDRAILS_ALLOW_DEV_ROOT", "1")
     if env:

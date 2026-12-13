@@ -52,6 +52,7 @@ $RequiredFiles = @(
   (Join-Path $CoreSrc "secrets_scanner.py"),
   (Join-Path $CoreSrc "doctor.py"),
   (Join-Path $CoreSrc "snapshot.py"),
+  (Join-Path $CoreSrc "explain_cli.py"),
   (Join-Path $HooksSrc "anti_drift_hook.py"),
   (Join-Path $HooksSrc "self_protect_hook.py"),
   (Join-Path $HooksSrc "post_tool_ledger.py"),
@@ -63,6 +64,8 @@ $RequiredFiles = @(
   (Join-Path $BinSrc "guardrails-lease.cmd"),
   (Join-Path $BinSrc "ai-snap"),
   (Join-Path $BinSrc "ai-snap.cmd"),
+  (Join-Path $BinSrc "guardrails-explain"),
+  (Join-Path $BinSrc "guardrails-explain.cmd"),
   (Join-Path $ProbesSrc "probe_hosts.py"),
   (Join-Path $SkillsSrc "deep-research\SKILL.md")
 )
@@ -96,7 +99,7 @@ function Copy-KitCore([string]$targetDir) {
   if (-not (Test-Path -LiteralPath $rulesDst)) {
     Copy-Item -LiteralPath (Join-Path $HooksSrc "dual_guard_rules.json") -Destination $rulesDst -Force
   }
-  foreach ($b in @("guardrails-lease", "guardrails-lease.cmd", "ai-snap", "ai-snap.cmd")) {
+  foreach ($b in @("guardrails-lease", "guardrails-lease.cmd", "ai-snap", "ai-snap.cmd", "guardrails-explain", "guardrails-explain.cmd")) {
     Copy-Item -LiteralPath (Join-Path $BinSrc $b) -Destination (Join-Path $binDst $b) -Force
   }
   Copy-Item -LiteralPath (Join-Path $ProbesSrc "probe_hosts.py") -Destination (Join-Path $probesDst "probe_hosts.py") -Force
@@ -149,6 +152,25 @@ if (Test-Path -LiteralPath $agyCfg) {
   $agyKitDir = Join-Path $agyCfg "hooks\guardrails-kit"
 
   if (-not $AppendRulesOnly) {
+    $pyReparseCheck = @'
+import sys
+sys.path.insert(0, sys.argv[1])
+from guardrails.path_guard import assert_no_reparse_point_ancestry
+try:
+    assert_no_reparse_point_ancestry(sys.argv[2], allow_missing_leaf=True)
+except Exception as exc:
+    print(exc)
+    raise SystemExit(2)
+'@
+    $reparseOut = ($pyReparseCheck | & python -I -S -X utf8 - $KitRoot $agyKitDir) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+      Write-Warning "检测到 Antigravity 钩子安装路径包含符号链接 / Windows Junction / 重解析点，已中止写入 hooks.json 以防止 AI 工具调用被 [UNTRUSTED_HOOK_ROOT] 锁死！"
+      Write-Warning "  目标路径: $agyKitDir"
+      if ($reparseOut) { Write-Warning "  检测详情: $reparseOut" }
+      Write-Warning "  修复方式: 请移除 ~/.gemini/config/hooks 路径祖先上的符号链接或 Junction 后安装到真实物理目录，或改用 -AppendRulesOnly 仅合并全局规则。"
+      exit 2
+    }
+
     $hooksJsonPath = Join-Path $agyCfg "hooks.json"
     if (Test-Path -LiteralPath $hooksJsonPath) {
       & python -I -S -X utf8 -c "import json,sys; d=json.loads(open(sys.argv[1],encoding='utf-8-sig').read()); assert isinstance(d,dict)" $hooksJsonPath
@@ -218,7 +240,7 @@ print("OK")
 }
 
 # 2. Codex
-$codexDir = Join-Path $HomeDir ".codex"
+$codexDir = if ($env:CODEX_HOME -and $env:CODEX_HOME.Trim()) { $env:CODEX_HOME.Trim() } else { Join-Path $HomeDir ".codex" }
 if (Test-Path -LiteralPath $codexDir) {
   Write-Host "`n[2/3] 检测到 Codex ($codexDir)" -ForegroundColor Cyan
   $codexKitDir = Join-Path $codexDir "hooks\guardrails-kit"
