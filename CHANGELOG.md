@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Future PyPI release publishing.
+- Future feature updates.
 
 ## [3.3.0] - 2026-12-12
 

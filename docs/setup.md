@@ -7,8 +7,8 @@ Requires **Git** and **Python 3.10+** on `PATH` (zero `pip install` needed).
 ## 1. Install & Clean Uninstall
 
 ```bash
-# One-liner from GitHub via uvx (shortens to `uvx rottie install` once published to PyPI)
-uvx --from git+https://github.com/BaiYao-studio/rottie.git rottie install
+# One-liner via uvx from PyPI (zero runtime deps)
+uvx rottie install
 ```
 
 ```powershell

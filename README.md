@@ -1,5 +1,6 @@
 # 🐶 Rottie — The local watchdog for your AI
 
+[![PyPI](https://img.shields.io/pypi/v/rottie.svg)](https://pypi.org/project/rottie/)
 [![Cross-Platform CI](https://github.com/BaiYao-studio/rottie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![Try Live Demo](https://img.shields.io/badge/Try_Live-30s_Watchdog_Demo-FF3B30)](https://baiyao-studio.github.io/rottie/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -44,11 +45,9 @@ Works with **Claude Code**, **Codex**, and **Antigravity** · 100% local & free 
 
 ### 1. Adopt (Install)
 
-*(One-liner from GitHub today; shortens to `uvx rottie install` once published to PyPI)*
-
 ```bash
 # One-liner via uvx (Python 3.10+, zero runtime deps)
-uvx --from git+https://github.com/BaiYao-studio/rottie.git rottie install
+uvx rottie install
 ```
 
 Or clone and run the native installer:

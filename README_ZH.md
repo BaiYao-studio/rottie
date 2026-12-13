@@ -1,5 +1,6 @@
 # 🐶 Rottie（罗威纳）— 给 AI 装的本地看门狗
 
+[![PyPI](https://img.shields.io/pypi/v/rottie.svg)](https://pypi.org/project/rottie/)
 [![Cross-Platform CI](https://github.com/BaiYao-studio/rottie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![在线试玩](https://img.shields.io/badge/在线试玩-30秒看狗拆台-FF3B30)](https://baiyao-studio.github.io/rottie/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -44,11 +45,9 @@
 
 ### 1. 领养（安装）
 
-*（直接从 GitHub 一行安装；发布至 PyPI 后将支持更短的 `uvx rottie install`）*
-
 ```bash
 # 一行领养（通过 uvx，零第三方依赖）
-uvx --from git+https://github.com/BaiYao-studio/rottie.git rottie install
+uvx rottie install
 ```
 
 或者下载到本地跑一键脚本：

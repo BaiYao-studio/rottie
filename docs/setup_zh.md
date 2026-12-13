@@ -7,8 +7,8 @@
 ## 一、一键安装与干净卸载
 
 ```bash
-# 通过 uvx 直接从 GitHub 源码安装（发布至 PyPI 后缩短为：uvx rottie install）
-uvx --from git+https://github.com/BaiYao-studio/rottie.git rottie install
+# 通过 uvx 一行安装（已上架 PyPI，零第三方依赖）
+uvx rottie install
 ```
 
 ```powershell
