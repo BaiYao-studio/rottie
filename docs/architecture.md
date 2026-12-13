@@ -1,4 +1,4 @@
-# Rottie v3.3 Architecture, Anti-Bypass Mechanics & 155-Test Suite
+# Rottie v3.3 Architecture, Anti-Bypass Mechanics & 156-Test Suite
 
 English | [简体中文](architecture_zh.md) · [Back to Home](../README.md) · [Client Setup Guide](setup.md) · [Security Policy](../SECURITY.md)
 
@@ -129,7 +129,7 @@ See [SECURITY.md](../SECURITY.md) for the complete security boundary and private
 
 ---
 
-## Verification & Red-Team Suite (155 Tests)
+## Verification & Red-Team Suite (156 Tests)
 
 ```powershell
 # Windows PowerShell
@@ -142,7 +142,7 @@ python3 -I -S -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 **Platform Verification Status**:
-- **Windows 11**: Local run verified (`155 tests discovered across 9 modules; Windows 11 local run: 153 passed, 2 Unix-installer tests skipped`, plus isolated `--no-deps` wheel end-to-end verification of `version`, `explain`, `install`, `status`, and `uninstall`).
+- **Windows 11**: Local run verified (`156 tests discovered across 9 modules; Windows 11 local run: 154 passed, 2 Unix-installer tests skipped`, plus isolated `--no-deps` wheel end-to-end verification of `version`, `explain`, `install`, `status`, and `uninstall`).
 - **macOS / Linux**: POSIX compatibility support covered by the [GitHub Actions CI](../.github/workflows/ci.yml) matrix on Python 3.10 & 3.12 (not locally real-machine verified).
 
 | Test Module | Coverage |

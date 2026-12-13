@@ -112,7 +112,7 @@ Run `rottie uninstall` (or `.\uninstall.ps1` on Windows / `./uninstall.sh` on ma
 
 The front page stays human. If you're an engineer or security-minded user who wants the full mechanics under the hood, head upstairs:
 
-- 👉 **[Architecture, Anti-Bypass & 155-Test Suite](docs/architecture.md)** — 4 lifecycle gates, 7-table local SQLite ACID ledger, 72+ exit-code laundering detectors, cross-ecosystem verify whitelist, Windows anti-blast redlines, and full test matrix.
+- 👉 **[Architecture, Anti-Bypass & 156-Test Suite](docs/architecture.md)** — 4 lifecycle gates, 7-table local SQLite ACID ledger, 72+ exit-code laundering detectors, cross-ecosystem verify whitelist, Windows anti-blast redlines, and full test matrix.
 - 👉 **[Client Setup Guide](docs/setup.md)** — Wiring snippets, custom `$CODEX_HOME`, and trust verification for Antigravity, Codex, and Claude Code.
 - 👉 **[Security & Threat Model](SECURITY.md)** — Rottie is a local behavioral watchdog, not an OS sandbox. See exact boundaries, zero-telemetry guarantees, and private vulnerability reporting.
 

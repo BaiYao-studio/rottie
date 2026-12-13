@@ -500,13 +500,31 @@ def _check_live_redteam_smoke(home: Path, issues: list[str], oks: list[str]) -> 
                     all_ok = False
 
             # 11. (v3) Complexity gate: low-tier model on T3 heavy task MUST block (block_once) or warn
+            from guardrails.complexity_gate import resolve_host_binary
+
             hooks_cfg_sha = sha256_file(home / ".gemini" / "config" / "hooks.json")
+            agy_bin = resolve_host_binary("antigravity")
+            if agy_bin is None:
+                agy_bin = Path(td) / ("agy.exe" if os.name == "nt" else "agy")
+                agy_bin.write_bytes(b"doctor-smoke-agy")
+            st_agy = agy_bin.stat()
+            smoke_ts = int(time.time() * 1000)
             prof_file = Path(td) / "probe_profile.json"
             prof_file.write_text(
                 json.dumps({
+                    "schema_version": 1,
                     "antigravity": {
-                        "probed_at_ms": int(time.time() * 1000),
+                        "detected": True,
+                        "probed_at_ms": smoke_ts,
                         "hooks_config_sha256": hooks_cfg_sha,
+                        "host_binary_fingerprint": {
+                            "realpath": str(agy_bin.resolve()),
+                            "size": st_agy.st_size,
+                            "mtime_ns": st_agy.st_mtime_ns,
+                        },
+                        "launch_surface": "interactive_ui_and_cli",
+                        "interactive_surface": "interactive_ui",
+                        "interactive_confirmed_at_ms": smoke_ts,
                         "interactive_block_verified": True,
                         "user_markdown_ok": True,
                     }
@@ -518,6 +536,7 @@ def _check_live_redteam_smoke(home: Path, issues: list[str], oks: list[str]) -> 
                 "invocationNum": 0,
                 "conversationId": "doctor-smoke-cg",
                 "modelName": "gemini-4-neon-medium",
+                "launch_surface": "interactive_ui",
                 "lastUserInput": "请从零搭一套三端通用的安全红队护栏体系底座，必须打磨到天花板别留暗病。",
             }, env_x)
             cg_mode = str((ov_cfg.get("complexity_gate") or {}).get("on_severe_mismatch") or "warn_only")

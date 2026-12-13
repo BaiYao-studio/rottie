@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -41,9 +42,34 @@ EXACT_ACK_RE = re.compile(
     re.I,
 )
 
+FORCE_DIRECTIVES_RE = r"(?:\[force\]|就用当前档|不用换模型|强行继续|use\s+current\s+model)"
 FORCE_ALLOW_RE = re.compile(
-    r"(?:^|[\s，,。！？；;])(?:\[force\]|--force|就用当前档|不用换模型|强行继续|use\s+current\s+model)(?=$|[\s，,。！？；;])",
-    re.I,
+    rf"(?:^[ \t]*{FORCE_DIRECTIVES_RE}(?=$|[\s，,。！？；;:：.!])|(?:^|[\s，,。！？；;:：.!]){FORCE_DIRECTIVES_RE}[\s。.!！]*$)",
+    re.I | re.M,
+)
+
+_LEADING_SLASH_CMD_RE = re.compile(r"^/[a-zA-Z0-9_-]+(?:\s+|$)")
+_TIMESTAMP_LOG_RE = re.compile(
+    r"^\s*\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?Z?\]?\s+(?:INFO|WARN|WARNING|ERROR|DEBUG|TRACE)\b"
+)
+_STACK_FRAME_RE = re.compile(
+    r'^\s*(?:Traceback \(most recent call last\):|File "[^"]+", line \d+|at\s+\S+\s+\([^)]+:\d+:\d+\))'
+)
+_OPAQUE_BLOB_RE = re.compile(r"[A-Za-z0-9+/=_-]{120,}")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+VALID_MODEL_TIERS = frozenset({"M0", "M1", "M2", "M3"})
+
+_CODEX_MINI_RE = re.compile(
+    r"^(?:(?:gpt-(?:5(?:\.\d+)?|6(?:\.\d+)?|4o|4\.1)|o[34])-(?:mini|nano))(?:-\d{4}-\d{2}-\d{2})?$"
+)
+_CODEX_FLAGSHIP_RE = re.compile(
+    r"^(?:(?:gpt-(?:5(?:\.\d+)?|6(?:\.\d+)?)(?:-(?:codex|astra|pro|turbo))?)|(?:o[34](?:-pro)?)|(?:codex-(?:1|2|pro|max)(?:\.\d+)?))(?:-\d{4}-\d{2}-\d{2})?$"
+)
+_CLAUDE_MODEL_RE_A = re.compile(
+    r"^claude-(?:3(?:[.-]\d+)?|4(?:[.-]\d+)?|5(?:[.-]\d+)?)-(haiku|sonnet|opus)(?:-(?:20\d{6}|latest|low|medium|high|xhigh|max))?$"
+)
+_CLAUDE_MODEL_RE_B = re.compile(
+    r"^claude-(haiku|sonnet|opus)-(?:3|4|5)(?:[.-]\d+){0,2}(?:-(?:20\d{6}|latest))?$"
 )
 
 PAUSE_BRAKE_RE = re.compile(
@@ -75,7 +101,7 @@ D1_MID_RE = re.compile(
 )
 
 D2_GLOBAL_RE = re.compile(
-    r"(?:三端通用|全仓(?:改造|重构|升级)?|整个(?:体系|项目|系统|仓库)|全链路|跨平台|Windows.{0,6}macOS|全书世界观|跨模块|多模块)"
+    r"(?:三端通用|全仓(?:改造|重构|升级)?|(?:整个|整套)(?:体系|项目|系统|仓库|架构|方案)|全链路|跨平台|Windows.{0,6}macOS|全书世界观|跨模块|多模块)"
     r"|\b(?:cross-platform|all\s+3\s+hosts|repo-wide|system-wide|cross-module|entire\s+(?:repo|system))\b",
     re.I,
 )
@@ -123,6 +149,23 @@ META_GATE_CLAUSE_RE = re.compile(
     re.I,
 )
 CLAUSE_SPLIT_RE = re.compile(r"(?:[。！？；;\n]+|(?<=\S)\.(?=\s|$))")
+SCORE_CLAUSE_SPLIT_RE = re.compile(r"(?:[。！？；;\n]+|(?<=\S)\.(?=\s|$)|[，,]+)")
+RESEARCH_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[。！？；;\n]+|(?<=\S)\.(?=\s|$)"
+    r"|[，,]+(?=\s*(?:另外|同时|顺便|附带|但是?|不过|而|并且|以及|然后|第[一二三四五六七八九十\d]+[项步部分点条章节段个]|[1-9][.、)]|also|however|meanwhile|part\s+\d+|item\s+\d+)))",
+    re.I,
+)
+_LOCAL_OFFLINE_SCOPE_RE = re.compile(
+    r"(?:第[一二三四五六七八九十\d]+[项步部分点条章节段个]|(?:这|该|某|上|下|前|后|另)一?(?:部分|项|步|段|节|个|块|处)"
+    r"|局部|仅针对|只针对|其中(?:一|第)"
+    r"|\b(?:for\s+the\s+\w+\s+(?:part|portion|section)|part\s+\d+|section\s+\d+|item\s+\d+|for\s+this\s+part)\b)",
+    re.I,
+)
+_GLOBAL_OFFLINE_SCOPE_RE = re.compile(
+    r"(?:本轮|全程|本次|整体|所有|全部|整篇|全篇|全过程"
+    r"|\b(?:entire\s+turn|this\s+turn|globally|for\s+all\s+parts|whole\s+task)\b)",
+    re.I,
+)
 DEEP_RESEARCH_LEVEL2_RE = re.compile(
     r"(?:扒透|彻底(?:调研|深挖|查证)|深度(?:调研|对比|选型|拆解)|技术选型|方案选型|找一手原话|一手原话|最高标准"
     r"|没搜透|搜得不够|搜的应该够多了|再深挖|再搜索下|别拿套话凑数|交叉印证"
@@ -162,17 +205,30 @@ FUTURE_PLAN_CLAUSE_RE = re.compile(
 )
 
 
+def _strip_leading_slash_cmd(text: str) -> str:
+    return _LEADING_SLASH_CMD_RE.sub("", text, count=1).strip()
+
+
 def evaluate_research_level(clean_text: str, task_tier: str = "T0") -> int:
     """Clause-aware 5-step deterministic funnel returning 0 (exempt), 1 (>=2), or 2 (>=3)."""
-    if not clean_text or clean_text.startswith("/") or EXACT_ACK_RE.fullmatch(clean_text):
+    if not clean_text:
         return 0
-    if OFFLINE_NO_TOOLS_RE.search(clean_text):
+    if clean_text.startswith("/"):
+        clean_text = _strip_leading_slash_cmd(clean_text)
+    if not clean_text or EXACT_ACK_RE.fullmatch(clean_text):
         return 0
-    # Clause-level veto, future-plan & meta-discussion filtering (local veto only affects its own clause!)
+    # Clause-level offline/veto, future-plan & meta-discussion filtering:
+    # Global offline prohibition overrides the entire turn; scoped local offline only skips its own clause!
     kept_clauses: list[str] = []
-    for clause in CLAUSE_SPLIT_RE.split(clean_text):
+    for clause in RESEARCH_CLAUSE_SPLIT_RE.split(clean_text):
         c = clause.strip()
-        if not c or NO_RESEARCH_VETO_RE.search(c) or FUTURE_PLAN_CLAUSE_RE.search(c):
+        if not c:
+            continue
+        if OFFLINE_NO_TOOLS_RE.search(c):
+            if _GLOBAL_OFFLINE_SCOPE_RE.search(c) or not _LOCAL_OFFLINE_SCOPE_RE.search(c):
+                return 0
+            continue
+        if NO_RESEARCH_VETO_RE.search(c) or FUTURE_PLAN_CLAUSE_RE.search(c):
             continue
         if META_GATE_CLAUSE_RE.search(c):
             rem = re.sub(r"\s+", " ", META_GATE_CLAUSE_RE.sub(" ", c)).strip()
@@ -226,12 +282,19 @@ def strip_noise(raw_prompt: str) -> str:
     text = XML_LOG_RE.sub(" ", text)
     text = QUOTE_LINE_RE.sub(" ", text)
     text = INLINE_CODE_RE.sub(" ", text)
-    lines = [ln for ln in text.splitlines() if len(ln) <= 300]
-    return re.sub(r"\s+", " ", "\n".join(lines)).strip()
+    kept: list[str] = []
+    for ln in text.splitlines():
+        if _STACK_FRAME_RE.match(ln) or _TIMESTAMP_LOG_RE.match(ln):
+            continue
+        cleaned = _OPAQUE_BLOB_RE.sub(" ", ln)
+        collapsed = re.sub(r"[ \t]+", " ", cleaned).strip()
+        if collapsed:
+            kept.append(collapsed)
+    return "\n".join(kept).strip()
 
 
 def normalize_prompt_hash(raw_prompt: str) -> str:
-    norm = re.sub(r"\s+", " ", raw_prompt.strip())
+    norm = raw_prompt.replace("\r\n", "\n").replace("\r", "\n")
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
@@ -255,46 +318,61 @@ def is_headless_automation() -> bool:
     return False
 
 
-def score_complexity(clean_text: str) -> tuple[int, str, list[str]]:
-    """Fixed-point deterministic 4-dimension domain-agnostic scoring in [0, 100]."""
+def _score_segment(text: str, *, apply_n1: bool) -> tuple[int, list[str]]:
     reasons: list[str] = []
     d1 = 0
-    if D1_HIGH_RE.search(clean_text):
+    if D1_HIGH_RE.search(text):
         d1 = 32
         reasons.append("深度构建/推演/深挖")
-    elif D1_MID_RE.search(clean_text):
+    elif D1_MID_RE.search(text):
         d1 = 16
 
     d2 = 0
-    numbered_steps = len(re.findall(r"(?:^|\s)[1-9][.、\-)]\s*", clean_text))
-    if D2_GLOBAL_RE.search(clean_text):
+    numbered_steps = len(re.findall(r"(?:^|\s)[1-9][.、\-)]\s*", text))
+    if D2_GLOBAL_RE.search(text):
         d2 = 25
         reasons.append("全局/跨端/体系级范围")
-    elif D2_MULTI_RE.search(clean_text) or numbered_steps >= 4:
+    elif D2_MULTI_RE.search(text) or numbered_steps >= 4:
         d2 = 16
         reasons.append("多维度/多步骤协同")
 
     d3 = 0
-    if D3_CRITICAL_RE.search(clean_text):
+    if D3_CRITICAL_RE.search(text):
         d3 = 25
         reasons.append("安全/权限/资金高危域")
-    elif D3_CEILING_RE.search(clean_text):
+    elif D3_CEILING_RE.search(text):
         d3 = 20
         reasons.append("最高标准/一手实证要求")
 
     d4 = 0
-    if D4_REWORK_RE.search(clean_text):
+    if D4_REWORK_RE.search(text):
         d4 = 22
         reasons.append("返工打回/挫败升级")
 
-    n1 = 35 if N1_NARROW_RE.search(clean_text) else 0
-    raw = d1 + d2 + d3 + d4 - n1
-    score = min(100, max(0, raw))
-
+    n1 = 35 if apply_n1 else 0
+    score = min(100, max(0, d1 + d2 + d3 + d4 - n1))
     if d1 >= 28 and d3 >= 20 and n1 == 0:
         score = max(score, 70)
     if n1 > 0 and d3 < 22:
         score = min(score, 44)
+    return score, reasons
+
+
+def score_complexity(clean_text: str) -> tuple[int, str, list[str]]:
+    """Fixed-point deterministic 4-dimension domain-agnostic scoring in [0, 100]."""
+    clauses = [c.strip() for c in SCORE_CLAUSE_SPLIT_RE.split(clean_text) if c.strip()]
+    if not clauses:
+        return 0, "T0", []
+    non_narrow = [c for c in clauses if not N1_NARROW_RE.search(c)]
+    narrow = [c for c in clauses if N1_NARROW_RE.search(c)]
+    if non_narrow:
+        score, reasons = _score_segment("\n".join(non_narrow), apply_n1=False)
+        for nc in narrow:
+            ns, nr = _score_segment(nc, apply_n1=True)
+            if ns > score:
+                score, reasons = ns, nr
+    else:
+        score, reasons = _score_segment(clean_text, apply_n1=True)
 
     if score >= 70:
         tier = "T3"
@@ -307,6 +385,22 @@ def score_complexity(clean_text: str) -> tuple[int, str, list[str]]:
     return score, tier, reasons
 
 
+def _lookup_custom_tier(m: str, custom: dict[str, str]) -> str | None:
+    if not custom:
+        return None
+    val = custom.get(m)
+    if val is None:
+        for k, v in custom.items():
+            if str(k).strip().lower() == m:
+                val = v
+                break
+    if isinstance(val, str):
+        up = val.strip().upper()
+        if up in VALID_MODEL_TIERS:
+            return up
+    return None
+
+
 def detect_live_model_tier(host: str, data: dict[str, Any], custom_tiers: dict[str, str] | None = None) -> tuple[str, str]:
     """Return (model_name, tier_label) strictly from current-turn stdin payload."""
     custom = custom_tiers or {}
@@ -316,66 +410,181 @@ def detect_live_model_tier(host: str, data: dict[str, Any], custom_tiers: dict[s
             return "", "M_UNKNOWN"
         if m == "auto":
             return "auto", "M_AUTO"
-        if m in custom:
-            return m, custom[m]
+        ct = _lookup_custom_tier(m, custom)
+        if ct is not None:
+            return m, ct
         if m in ANTIGRAVITY_TIERS:
             return m, ANTIGRAVITY_TIERS[m]
-        if "orchestrator" in m:
-            return m, "M3"
         if any(k in m for k in ("haiku", "nano", "flash-lite")):
             return m, "M0"
         return m, "M_UNKNOWN"
 
-    if host == "codex":
+    elif host == "codex":
         m = str(data.get("model") or "").strip().lower()
         if not m:
             return "", "M_UNKNOWN"
-        if m in custom:
-            return m, custom[m]
+        ct = _lookup_custom_tier(m, custom)
+        if ct is not None:
+            return m, ct
         eff = str(data.get("reasoning_effort") or data.get("effort") or "").strip().lower()
-        if any(k in m for k in ("-mini", "-nano")):
-            if eff in ("high", "xhigh"):
+        if _CODEX_MINI_RE.fullmatch(m):
+            if eff == "low":
+                return m, "M0"
+            if eff == "medium":
+                return m, "M1"
+            if eff in ("high", "xhigh", "max"):
                 return m, "M2"
-            return m, "M0" if eff == "low" else "M1"
-        if eff in ("high", "xhigh", "max"):
-            return m, "M3"
-        if eff == "medium":
-            return m, "M2"
-        if eff == "low":
-            return m, "M1"
-        return m, "M_EFFORT_UNVERIFIED"
+            return m, "M_EFFORT_UNVERIFIED"
+        if _CODEX_FLAGSHIP_RE.fullmatch(m):
+            if eff in ("high", "xhigh", "max"):
+                return m, "M3"
+            if eff == "medium":
+                return m, "M2"
+            if eff == "low":
+                return m, "M1"
+            return m, "M_EFFORT_UNVERIFIED"
+        return m, "M_UNKNOWN"
 
-    # Claude Code UserPromptSubmit has no guaranteed live model field
-    return "", "M_UNVERIFIED"
+    elif host == "claude_code":
+        m = str(data.get("model") or data.get("modelName") or "").strip().lower()
+        if not m:
+            return "", "M_UNVERIFIED"
+        ct = _lookup_custom_tier(m, custom)
+        if ct is not None:
+            return m, ct
+        eff = str(data.get("reasoning_effort") or data.get("effort") or "").strip().lower()
+        match = _CLAUDE_MODEL_RE_A.fullmatch(m) or _CLAUDE_MODEL_RE_B.fullmatch(m)
+        if not match:
+            return m, "M_UNKNOWN"
+        family = match.group(1)
+        if family == "haiku":
+            return m, "M0"
+        if family == "sonnet":
+            return m, ("M1" if eff == "low" else "M2")
+        if family == "opus":
+            if eff in ("high", "xhigh", "max"):
+                return m, "M3"
+            if eff == "medium":
+                return m, "M2"
+            if eff == "low":
+                return m, "M1"
+            return m, "M_EFFORT_UNVERIFIED"
+        return m, "M_UNKNOWN"
+
+    m = str(data.get("model") or data.get("modelName") or "").strip().lower()
+    return m, "M_UNKNOWN"
 
 
-def load_valid_probe_profile(host: str, hooks_config_path: Path | None = None, root: Path | None = None) -> dict[str, Any] | None:
+def is_fresh_timestamp(ts: Any, now: int, ttl_ms: int = PROFILE_TTL_MS) -> bool:
+    """Strictly require int timestamp in [now - ttl_ms, now] with zero future grace window."""
+    return type(ts) is int and 0 <= (now - ts) <= ttl_ms
+
+
+def resolve_host_binary(host: str) -> Path | None:
+    """Resolve current installed executable path for host (respecting PATH / LOCALAPPDATA)."""
+    if host == "antigravity":
+        found = shutil.which("agy")
+        if found:
+            return Path(found)
+        cand = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "agy" / "bin" / "agy.exe"
+        return cand if cand.is_file() else None
+    if host == "codex":
+        found = shutil.which("codex")
+        return Path(found) if found else None
+    if host == "claude_code":
+        found = shutil.which("claude")
+        return Path(found) if found else None
+    return None
+
+
+def validate_probe_profile_entry(
+    prof: Any,
+    host: str,
+    hooks_config_path: Path | None,
+    *,
+    now: int | None = None,
+    expected_binary_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Single shared strict validator for probe_profile.json entries (zero bypasses)."""
+    if not isinstance(prof, dict):
+        return None
+    sv = prof.get("schema_version")
+    if type(sv) is not int or sv != 1:
+        return None
+    entry = prof.get(host)
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("detected") is not True:
+        return None
+    cur_now = now_ms() if now is None else now
+    if not is_fresh_timestamp(entry.get("probed_at_ms"), cur_now):
+        return None
+    if hooks_config_path is None or not hooks_config_path.is_file():
+        return None
+    recorded_sha = entry.get("hooks_config_sha256")
+    if not isinstance(recorded_sha, str) or not _SHA256_HEX_RE.fullmatch(recorded_sha):
+        return None
+    cur_sha = hashlib.sha256(hooks_config_path.read_bytes()).hexdigest()
+    if recorded_sha != cur_sha:
+        return None
+    fp = entry.get("host_binary_fingerprint")
+    if not isinstance(fp, dict):
+        return None
+    rp = fp.get("realpath")
+    sz = fp.get("size")
+    mt = fp.get("mtime_ns")
+    if not isinstance(rp, str) or not rp.strip() or type(sz) is not int or type(mt) is not int:
+        return None
+    bin_path = Path(rp)
+    if not bin_path.is_file():
+        return None
+    st = bin_path.stat()
+    if st.st_size != sz or st.st_mtime_ns != mt:
+        return None
+    resolved = expected_binary_path if expected_binary_path is not None else resolve_host_binary(host)
+    if resolved is not None and bin_path.resolve() != resolved.resolve():
+        return None
+    return entry
+
+
+def load_valid_probe_profile(
+    host: str,
+    hooks_config_path: Path | None = None,
+    root: Path | None = None,
+    *,
+    expected_binary_path: Path | None = None,
+) -> dict[str, Any] | None:
     p = (root if root is not None else state_root()) / "probe_profile.json"
     if not p.is_file():
         return None
     try:
         prof = json.loads(p.read_text(encoding="utf-8-sig"))
-        if not isinstance(prof, dict):
-            return None
-        entry = prof.get(host)
-        if not isinstance(entry, dict):
-            return None
-        if now_ms() - int(entry.get("probed_at_ms") or 0) > PROFILE_TTL_MS:
-            return None
-        if hooks_config_path is not None and hooks_config_path.is_file():
-            h = hashlib.sha256(hooks_config_path.read_bytes()).hexdigest()
-            if entry.get("hooks_config_sha256") and entry["hooks_config_sha256"] != h:
-                return None
-        return entry
+        return validate_probe_profile_entry(
+            prof,
+            host,
+            hooks_config_path,
+            expected_binary_path=expected_binary_path,
+        )
     except Exception:
         return None
 
 
-def _try_redeem_block(host: str, session_id: str, prompt_sha: str, root: Path | None = None) -> bool:
-    ts = now_ms()
+def _redeem_or_record_block(
+    host: str,
+    session_id: str,
+    prompt_sha: str,
+    model_seen: str,
+    score: int,
+    root: Path | None = None,
+) -> bool:
+    """Atomically redeem a valid pending block OR record one new pending block.
+
+    Returns True if redeemed (caller should allow), False if newly blocked.
+    """
     conn = connect(root)
     try:
         with immediate_tx(conn) as cur:
+            ts = now_ms()
             row = cur.execute(
                 """
                 SELECT block_id FROM complexity_blocks
@@ -385,28 +594,34 @@ def _try_redeem_block(host: str, session_id: str, prompt_sha: str, root: Path | 
                 """,
                 (host, session_id, prompt_sha, ts, RESEND_WINDOW_MS),
             ).fetchone()
-            if row is None:
-                return False
-            res = cur.execute(
-                "UPDATE complexity_blocks SET consumed_at_ms = ? WHERE block_id = ? AND consumed_at_ms IS NULL",
-                (ts, row["block_id"]),
+            if row is not None:
+                cur.execute(
+                    """
+                    UPDATE complexity_blocks
+                    SET consumed_at_ms = ?
+                    WHERE host = ? AND session_id = ? AND prompt_sha256 = ?
+                      AND consumed_at_ms IS NULL
+                    """,
+                    (ts, host, session_id, prompt_sha),
+                )
+                return True
+            cur.execute(
+                """
+                UPDATE complexity_blocks
+                SET consumed_at_ms = ?
+                WHERE host = ? AND session_id = ? AND prompt_sha256 = ?
+                  AND consumed_at_ms IS NULL
+                """,
+                (ts, host, session_id, prompt_sha),
             )
-            return res.rowcount == 1
-    finally:
-        conn.close()
-
-
-def _record_block(host: str, session_id: str, prompt_sha: str, model_seen: str, score: int, root: Path | None = None) -> None:
-    conn = connect(root)
-    try:
-        with immediate_tx(conn) as cur:
             cur.execute(
                 """
                 INSERT INTO complexity_blocks (host, session_id, prompt_sha256, model_seen, score, blocked_at_ms)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (host, session_id, prompt_sha, model_seen, score, now_ms()),
+                (host, session_id, prompt_sha, model_seen, score, ts),
             )
+            return False
     finally:
         conn.close()
 
@@ -429,11 +644,14 @@ def evaluate_complexity_and_research(
       user_card: str (user-visible markdown/message when supported)
       model_notices: list[str] (context messages for the model)
       research_required: bool
+      research_level: int
       session_paused: bool
       score: int
       task_tier: str
       model_seen: str
       model_tier: str
+      mismatch_level: str
+      degraded_reason: str
     """
     result: dict[str, Any] = {
         "action": "allow",
@@ -446,6 +664,8 @@ def evaluate_complexity_and_research(
         "task_tier": "T0",
         "model_seen": "",
         "model_tier": "M_UNKNOWN",
+        "mismatch_level": "",
+        "degraded_reason": "",
     }
 
     if not raw_prompt.strip():
@@ -453,7 +673,7 @@ def evaluate_complexity_and_research(
 
     subagent = is_subagent_call(data)
     headless = is_headless_automation()
-    # Evaluate safety pause brake on full un-truncated instruction text BEFORE slash/300-char stripping!
+    # Evaluate safety pause brake on full un-truncated instruction text BEFORE slash/noise stripping!
     untrimmed_no_code = QUOTE_LINE_RE.sub(" ", XML_LOG_RE.sub(" ", FENCED_BLOCK_RE.sub(" ", raw_prompt)))
     paused = bool(PAUSE_BRAKE_RE.search(untrimmed_no_code))
     result["session_paused"] = paused
@@ -461,10 +681,10 @@ def evaluate_complexity_and_research(
         result["model_notices"].append(PAUSE_BRAKE_MSG)
 
     clean_text = strip_noise(raw_prompt)
-    if not clean_text or clean_text.startswith("/") or EXACT_ACK_RE.fullmatch(clean_text):
+    if clean_text.startswith("/"):
+        clean_text = _strip_leading_slash_cmd(clean_text)
+    if not clean_text or EXACT_ACK_RE.fullmatch(clean_text):
         return result
-
-    offline_forbidden = bool(OFFLINE_NO_TOOLS_RE.search(clean_text))
 
     score, task_tier, reasons = score_complexity(clean_text)
     result["score"] = score
@@ -488,32 +708,73 @@ def evaluate_complexity_and_research(
     if model_tier == "M3":
         return result
 
-    # Explicit [force] (matched strictly on stripped clean_text!) or 180s bound resend redemption
-    prompt_sha = normalize_prompt_hash(raw_prompt)
+    # Explicit override directive (matched strictly on stripped clean_text at control position!)
     if FORCE_ALLOW_RE.search(clean_text):
-        return result
-    if session_id and _try_redeem_block(host, session_id, prompt_sha, root=root):
         return result
 
     severe = (model_tier in ("M0", "M1") and task_tier == "T3") or (model_tier == "M0" and task_tier == "T2")
     mild = (model_tier == "M1" and task_tier == "T2") or (model_tier == "M2" and task_tier == "T3")
-    unverified_t3 = (model_tier in ("M_UNVERIFIED", "M_AUTO", "M_EFFORT_UNVERIFIED") and task_tier == "T3")
+    unverified_t3 = (
+        model_tier in ("M_UNKNOWN", "M_UNVERIFIED", "M_AUTO", "M_EFFORT_UNVERIFIED")
+        and task_tier == "T3"
+    )
 
-    if not (severe or mild or unverified_t3):
+    if severe:
+        mismatch_level = "severe"
+    elif mild:
+        mismatch_level = "mild"
+    elif unverified_t3:
+        mismatch_level = "unverified_t3"
+    else:
         return result
 
+    result["mismatch_level"] = mismatch_level
     reason_str = "、".join(reasons[:3]) if reasons else f"{task_tier} 高难任务"
+    now_ts = now_ms()
+    raw_surface = str(data.get("launch_surface") or os.environ.get("AGY_LAUNCH_SURFACE") or "").strip().lower()
+    surface = raw_surface or "unknown"
     prof = load_valid_probe_profile(host, hooks_config_path=hooks_config_path, root=root)
+
+    surface_block_ok = False
+    surface_degraded_reason = ""
+    if prof is None:
+        surface_degraded_reason = "profile_invalid_or_missing"
+    elif surface == "unknown":
+        surface_degraded_reason = "unknown_launch_surface"
+    elif surface == "cli_print":
+        if (
+            prof.get("cli_terminate_verified") is True
+            and prof.get("cli_probe_surface") == "cli_print"
+            and is_fresh_timestamp(prof.get("cli_probed_at_ms"), now_ts)
+        ):
+            surface_block_ok = True
+        else:
+            surface_degraded_reason = "cli_terminate_unverified"
+    elif surface == "interactive_ui":
+        if (
+            prof.get("interactive_block_verified") is True
+            and prof.get("interactive_surface") in ("interactive_ui", "interactive_ui_and_cli")
+            and is_fresh_timestamp(prof.get("interactive_confirmed_at_ms"), now_ts)
+        ):
+            surface_block_ok = True
+        else:
+            surface_degraded_reason = "interactive_block_unverified"
+    else:
+        surface_degraded_reason = "unsupported_launch_surface"
+
     can_block = (
         severe
         and on_severe_mismatch == "block_once"
         and host in ("antigravity", "codex")
-        and prof is not None
-        and bool(prof.get("interactive_block_verified"))
+        and surface_block_ok
     )
 
     if can_block and session_id:
-        _record_block(host, session_id, prompt_sha, model_seen, score, root=root)
+        prompt_sha = normalize_prompt_hash(raw_prompt)
+        if _redeem_or_record_block(host, session_id, prompt_sha, model_seen, score, root=root):
+            result["action"] = "allow"
+            result["degraded_reason"] = "redeemed_resend"
+            return result
         result["action"] = "block"
         result["user_card"] = (
             f"🛑 [任务难度自动裁判] 当前模型 `{model_seen}` ({model_tier}) 跑 {task_tier} 级重活容易走偏返工（命中：{reason_str}）。\n"
@@ -522,22 +783,43 @@ def evaluate_complexity_and_research(
         )
         return result
 
-    # Warn path (never blocks; honest visibility per host)
+    # Warn path (uniform across all 3 hosts; never silent on Codex!)
+    if severe and on_severe_mismatch == "block_once":
+        if host not in ("antigravity", "codex"):
+            result["degraded_reason"] = "host_no_block"
+        elif surface_degraded_reason:
+            result["degraded_reason"] = surface_degraded_reason
+        elif not session_id:
+            result["degraded_reason"] = "missing_session_id"
+
+    result["action"] = "warn"
+    result["model_notices"].append(
+        f"[COMPLEXITY_HINT] 本轮评估为 {task_tier}({score}分，档位差={mismatch_level}，命中：{reason_str})，当前模型 {model_seen or 'unknown'}({model_tier})。"
+    )
     if host == "antigravity":
-        result["action"] = "warn"
-        card = (
-            f"⚠️ **任务难度提醒**：本轮属 **{task_tier}** 级重活（命中：{reason_str}），"
-            f"当前模型为 `{model_seen or 'unknown'}`，建议视需要切换至更高推理档位。"
-        )
-        result["user_card"] = card if (prof is None or prof.get("user_markdown_ok", True)) else ""
-        result["model_notices"].append(f"[COMPLEXITY_HINT] 本轮评估为 {task_tier}({score}分，命中：{reason_str})，当前模型 {model_seen}。")
-    elif host == "claude_code":
-        if task_tier == "T3":
-            result["action"] = "warn"
-            result["user_card"] = f"⚠️ [任务难度提醒] 本轮属 T3 高难任务（{reason_str}），请确认当前已切至高档模型（若已是高档请忽略）。"
+        if not (prof is not None and prof.get("user_markdown_ok") is False):
+            result["user_card"] = (
+                f"⚠️ **任务难度提醒**：本轮属 **{task_tier}** 级重活（命中：{reason_str}），"
+                f"当前模型为 `{model_seen or 'unknown'}`，建议视需要切换至更高推理档位。"
+            )
     elif host == "codex":
-        if prof is not None and prof.get("codex_system_message_visible") and (severe or unverified_t3):
-            result["action"] = "warn"
-            result["user_card"] = f"⚠️ [任务难度提醒] 本轮属 {task_tier} 高难任务（{reason_str}），当前模型 `{model_seen}`，建议确认已开高推理档。"
+        codex_card_ok = (
+            prof is not None
+            and prof.get("codex_system_message_visible") is True
+            and is_fresh_timestamp(prof.get("codex_visible_verified_at_ms"), now_ts)
+        )
+        if codex_card_ok:
+            result["user_card"] = (
+                f"⚠️ [任务难度提醒] 本轮属 {task_tier} 高难任务（{reason_str}），"
+                f"当前模型 `{model_seen or 'unknown'}`，建议确认已开高推理档。"
+            )
+        elif not result["degraded_reason"]:
+            result["degraded_reason"] = "codex_user_card_unverified"
+    elif host == "claude_code":
+        if severe or task_tier == "T3":
+            result["user_card"] = (
+                f"⚠️ [任务难度提醒] 本轮属 {task_tier} 高难任务（{reason_str}），"
+                "请确认当前已切至高档模型（若已是高档请忽略）。"
+            )
 
     return result

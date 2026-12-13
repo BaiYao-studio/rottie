@@ -1,4 +1,4 @@
-# Rottie v3.3 架构、防绕过机制与 155 项实测报告
+# Rottie v3.3 架构、防绕过机制与 156 项实测报告
 
 [English](architecture.md) | 简体中文 · [返回首页](../README_ZH.md) · [客户端接线指南](setup_zh.md) · [安全与隐私说明](../SECURITY.md)
 
@@ -129,7 +129,7 @@ $ guardrails-lease grant   → EXIT 77    代理/非交互环境禁止自批
 
 ---
 
-## 测试与红队回归（155 项测试）
+## 测试与红队回归（156 项测试）
 
 ```powershell
 # Windows PowerShell
@@ -142,7 +142,7 @@ python3 -I -S -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 **跨平台验证口径（实话实说）**：
-- **Windows 11**：已完成本机实测（共发现 9 个模块 155 项测试；Windows 11 本机实测 153 项通过，跳过 2 项 Unix 安装器测试，并已在隔离 `--no-deps` 虚拟环境中对真实构建 Wheel 完成 `version`/`explain`/`install`/`status`/`uninstall` 全流程端到端实测）。
+- **Windows 11**：已完成本机实测（共发现 9 个模块 156 项测试；Windows 11 本机实测 154 项通过，跳过 2 项 Unix 安装器测试，并已在隔离 `--no-deps` 虚拟环境中对真实构建 Wheel 完成 `version`/`explain`/`install`/`status`/`uninstall` 全流程端到端实测）。
 - **macOS / Linux**：提供 POSIX 兼容支持，由 [GitHub Actions CI](../.github/workflows/ci.yml) 矩阵（Python 3.10 与 3.12）自动覆盖，未宣称本地真机实测。
 
 | 测试模块 | 核心覆盖范围 |

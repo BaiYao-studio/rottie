@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Upgraded isolated hook execution across installers and host wiring templates to `python -I -S -X utf8` (isolating `PYTHON*` environment variables, user-site, and `site-packages` startup paths) with strict production `script_dir/guardrails` binding.
 
 ### Verified
-- Expanded the cross-platform red-team test suite to **155 tests across 9 modules** (Windows 11 local run: 153 passed, 2 Unix-installer tests skipped; Windows, macOS, and Linux compatibility verified via GitHub Actions CI on Python 3.10 and 3.12), plus isolated `--no-deps` wheel end-to-end verification of `version`, `explain`, `install`, `status`, and `uninstall`.
+- Expanded the cross-platform red-team test suite to **156 tests across 9 modules** (Windows 11 local run: 154 passed, 2 Unix-installer tests skipped; Windows, macOS, and Linux compatibility verified via GitHub Actions CI on Python 3.10 and 3.12), plus isolated `--no-deps` wheel end-to-end verification of `version`, `explain`, `install`, `status`, and `uninstall`.
 
 ## [3.0.0]
 

@@ -557,18 +557,51 @@ class TestV3UniversalComplexityAndStopDualGate(unittest.TestCase):
         self.state.mkdir()
         self.ov = self.tmp / "overrides.json"
         self.ov.write_text(json.dumps({"complexity_gate": {"on_severe_mismatch": "block_once"}}), encoding="utf-8")
-        # Write a valid probe_profile.json (no hooks_config_sha256 mismatch)
+        # Isolated fake home + fake agy binary on PATH for deterministic strict probe_profile.json validation
+        self.fake_home = self.tmp / "home"
+        self.fake_agy_hooks = self.fake_home / ".gemini" / "config" / "hooks.json"
+        self.fake_agy_hooks.parent.mkdir(parents=True, exist_ok=True)
+        self.fake_agy_hooks.write_text('{"test": true}\n', encoding="utf-8")
+        self.fake_agy_hooks_sha = hashlib.sha256(self.fake_agy_hooks.read_bytes()).hexdigest()
+        self.fake_bin_dir = self.tmp / "bin"
+        self.fake_bin_dir.mkdir(parents=True, exist_ok=True)
+        self.fake_agy_bin = self.fake_bin_dir / ("agy.exe" if os.name == "nt" else "agy")
+        self.fake_agy_bin.write_bytes(b"fake-agy-test-binary")
+        if os.name != "nt":
+            os.chmod(self.fake_agy_bin, 0o755)
+        st_bin = self.fake_agy_bin.stat()
+        self.fake_agy_fp = {
+            "realpath": str(self.fake_agy_bin.resolve()),
+            "size": st_bin.st_size,
+            "mtime_ns": st_bin.st_mtime_ns,
+        }
+        ts_now = now_ms()
+        # Write a valid schema_version=1 probe_profile.json matching hooks_config_sha256 & binary fingerprint
         (self.state / "probe_profile.json").write_text(
             json.dumps({
+                "schema_version": 1,
                 "antigravity": {
-                    "probed_at_ms": now_ms(),
+                    "detected": True,
+                    "probed_at_ms": ts_now,
+                    "hooks_config_sha256": self.fake_agy_hooks_sha,
+                    "host_binary_fingerprint": self.fake_agy_fp,
+                    "launch_surface": "interactive_ui_and_cli",
+                    "interactive_surface": "interactive_ui",
+                    "interactive_confirmed_at_ms": ts_now,
                     "user_markdown_ok": True,
                     "interactive_block_verified": True,
                 }
             }),
             encoding="utf-8",
         )
-        self.env = {"AI_HOOK_STATE_DIR": str(self.state), "AI_GUARD_LOCAL_CONFIG": str(self.ov)}
+        self.env = {
+            "AI_HOOK_STATE_DIR": str(self.state),
+            "AI_GUARD_LOCAL_CONFIG": str(self.ov),
+            "HOME": str(self.fake_home),
+            "USERPROFILE": str(self.fake_home),
+            "LOCALAPPDATA": str(self.fake_home / "AppData" / "Local"),
+            "PATH": str(self.fake_bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+        }
 
     def tearDown(self) -> None:
         self.td.cleanup()
@@ -694,6 +727,7 @@ class TestV3UniversalComplexityAndStopDualGate(unittest.TestCase):
                 "conversationId": sid,
                 "rootConversationId": sid,
                 "modelName": "gemini-4-neon-medium",
+                "launch_surface": "interactive_ui",
                 "lastUserInput": heavy,
             },
             self.env,
@@ -710,6 +744,7 @@ class TestV3UniversalComplexityAndStopDualGate(unittest.TestCase):
                 "conversationId": sid,
                 "rootConversationId": sid,
                 "modelName": "gemini-4-neon-medium",
+                "launch_surface": "interactive_ui",
                 "lastUserInput": heavy,
             },
             self.env,
@@ -749,6 +784,40 @@ class TestV3UniversalComplexityAndStopDualGate(unittest.TestCase):
             ["--host", "antigravity"],
         )
         self.assertNotEqual(sub.get("terminationBehavior"), "terminate")
+
+        # 5. Unlisted new model (M_UNKNOWN) + T3 + probe user_markdown_ok=None -> still emits warn card (never silently swallowed!)
+        (self.state / "probe_profile.json").write_text(
+            json.dumps({
+                "schema_version": 1,
+                "antigravity": {
+                    "detected": True,
+                    "probed_at_ms": now_ms(),
+                    "hooks_config_sha256": self.fake_agy_hooks_sha,
+                    "host_binary_fingerprint": self.fake_agy_fp,
+                    "launch_surface": "interactive_ui_and_cli",
+                    "user_markdown_ok": None,
+                    "interactive_block_verified": None,
+                }
+            }),
+            encoding="utf-8",
+        )
+        b_unk = run_hook(
+            HOOKS_DIR / "anti_drift_hook.py",
+            {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 0,
+                "conversationId": "s-unk",
+                "rootConversationId": "s-unk",
+                "modelName": "gemini-9-future-preview",
+                "lastUserInput": heavy,
+            },
+            self.env,
+            ["--host", "antigravity"],
+        )
+        self.assertNotEqual(b_unk.get("terminationBehavior"), "terminate")
+        b_unk_dump = json.dumps(b_unk, ensure_ascii=False)
+        self.assertIn("COMPLEXITY_HINT", b_unk_dump)
+        self.assertIn("任务难度提醒", b_unk_dump)
 
     def test_stop_gate_blocks_sycophancy_openers_without_false_positives(self) -> None:
         bad_replies = [
@@ -1189,6 +1258,755 @@ class TestV3UniversalComplexityAndStopDualGate(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(old_env)
+
+    def test_wave2_codex_l2_p0_and_p1_regressions(self) -> None:
+        import time
+        from unittest import mock
+        from guardrails.complexity_gate import (
+            PROFILE_TTL_MS,
+            _redeem_or_record_block,
+            detect_live_model_tier,
+            evaluate_complexity_and_research,
+            evaluate_research_level,
+            load_valid_probe_profile,
+            normalize_prompt_hash,
+            score_complexity,
+            strip_noise,
+        )
+        import probes.probe_hosts as probe_hosts
+
+        # --- P0-1: probe_hosts anti-false-positive, no unrelated error pass, CLI never sets user_markdown_ok ---
+        self.assertNotIn("signed", (probe_hosts.__doc__ or "").lower())
+
+        fake_bin = self.tmp / "fake_agy.exe"
+        fake_bin.write_bytes(b"fake-agy-binary-v1")
+        real_run = subprocess.run
+
+        # 1a. Crash with rc=1 & empty stdout (hook never ran) -> MUST be (False, False, "")
+        def _fake_crash_run(*args, **kwargs):
+            return subprocess.CompletedProcess(args=args[0], returncode=1, stdout="", stderr="boom")
+
+        with mock.patch.object(probe_hosts.subprocess, "run", side_effect=_fake_crash_run):
+            md_ok, term_ok, err = probe_hosts._probe_antigravity_live(fake_bin)
+            self.assertFalse(md_ok)
+            self.assertFalse(term_ok)
+            self.assertEqual(err, "")
+
+        # 1b. Hook ran, rc=1, unrelated error JSON WITH usage.input_tokens==0 (NO [PROBE_TERM_<nonce>]) -> MUST be False!
+        def _fake_unrelated_zero_usage_run(cmd, **kwargs):
+            cwd = Path(kwargs["cwd"])
+            hooks_cfg = json.loads((cwd / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+            hpy = Path(hooks_cfg["probe-only"]["PreInvocation"][0]["command"].split('"')[1])
+            real_run([sys.executable, "-I", "-X", "utf8", str(hpy)], input=b"{}", capture_output=True, check=True)
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=1,
+                stdout=json.dumps({"usage": {"input_tokens": 0}, "error": "unrelated crash"}),
+                stderr="",
+            )
+
+        with mock.patch.object(probe_hosts.subprocess, "run", side_effect=_fake_unrelated_zero_usage_run):
+            md_ok, term_ok, err = probe_hosts._probe_antigravity_live(fake_bin)
+            self.assertFalse(md_ok)
+            self.assertFalse(term_ok)
+
+        # 1c. Hook ran, matching nonce tag present, but usage.input_tokens is bool False -> MUST be False!
+        def _fake_bool_usage_run(cmd, **kwargs):
+            cwd = Path(kwargs["cwd"])
+            hooks_cfg = json.loads((cwd / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+            hpy = Path(hooks_cfg["probe-only"]["PreInvocation"][0]["command"].split('"')[1])
+            out = real_run([sys.executable, "-I", "-X", "utf8", str(hpy)], input="{}", capture_output=True, text=True, check=True).stdout
+            hook_obj = json.loads(out)
+            if hook_obj.get("terminationBehavior") == "terminate":
+                umsg = hook_obj["injectSteps"][0]["errorMessage"]["userMessage"]
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=1,
+                    stdout=json.dumps({"usage": {"input_tokens": False}, "error": umsg}),
+                    stderr="",
+                )
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=json.dumps({"status": "SUCCESS"}), stderr="")
+
+        with mock.patch.object(probe_hosts.subprocess, "run", side_effect=_fake_bool_usage_run):
+            md_ok, term_ok, err = probe_hosts._probe_antigravity_live(fake_bin)
+            self.assertTrue(md_ok)
+            self.assertFalse(term_ok)
+
+        # 1d. Genuine zero-token terminate with matching nonce in stderr -> (True, True, "")
+        def _fake_valid_live_run(cmd, **kwargs):
+            cwd = Path(kwargs["cwd"])
+            hooks_cfg = json.loads((cwd / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+            hpy = Path(hooks_cfg["probe-only"]["PreInvocation"][0]["command"].split('"')[1])
+            hook_stdout = real_run([sys.executable, "-I", "-X", "utf8", str(hpy)], input="{}", capture_output=True, text=True, check=True).stdout
+            hook_obj = json.loads(hook_stdout)
+            if hook_obj.get("terminationBehavior") == "terminate":
+                umsg = hook_obj["injectSteps"][0]["errorMessage"]["userMessage"]
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=1,
+                    stdout=json.dumps({"usage": {"input_tokens": 0}}),
+                    stderr=f"Terminated by hook: {umsg}",
+                )
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=json.dumps({"status": "SUCCESS"}), stderr="")
+
+        with mock.patch.object(probe_hosts.subprocess, "run", side_effect=_fake_valid_live_run):
+            md_ok, term_ok, err = probe_hosts._probe_antigravity_live(fake_bin)
+            self.assertTrue(md_ok)
+            self.assertTrue(term_ok)
+            self.assertEqual(err, "")
+
+        # 1e. TimeoutExpired handled cleanly without crashing
+        with mock.patch.object(probe_hosts.subprocess, "run", side_effect=subprocess.TimeoutExpired("agy", 60)):
+            md_ok, term_ok, err = probe_hosts._probe_antigravity_live(fake_bin)
+            self.assertFalse(md_ok)
+            self.assertFalse(term_ok)
+            self.assertIn("TimeoutExpired", err)
+
+        # --- P0-2, P0-3, P1-2, P1-6: probe_hosts surface separation, no TTL refresh, schema rejection, locked merge ---
+        p_root = self.tmp / "probe_state"
+        p_root.mkdir()
+        p_home = self.tmp / "probe_home"
+        agy_h = p_home / ".gemini" / "config" / "hooks.json"
+        agy_h.parent.mkdir(parents=True, exist_ok=True)
+        agy_h.write_text('{"v": 1}\n', encoding="utf-8")
+        cx_bin = self.tmp / "fake_codex.exe"
+        cx_bin.write_bytes(b"codex-v1")
+        cx_h = p_home / ".codex" / "hooks.json"
+        cx_h.parent.mkdir(parents=True, exist_ok=True)
+        cx_h.write_text('{"cx": 1}\n', encoding="utf-8")
+
+        # Legacy/wrong schema file MUST NOT be inherited into schema_version=1!
+        (p_root / "probe_profile.json").write_text(
+            json.dumps({
+                "schema_version": 0,
+                "antigravity": {"interactive_block_verified": True, "user_markdown_ok": True},
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(probe_hosts._load_existing_profile(p_root / "probe_profile.json"), {})
+
+        def _which_both(name: str):
+            if name == "codex":
+                return str(cx_bin)
+            return None
+
+        with (
+            mock.patch.object(probe_hosts, "_find_agy", return_value=fake_bin),
+            mock.patch.object(probe_hosts.shutil, "which", side_effect=_which_both),
+            mock.patch.object(probe_hosts, "_run_ver", return_value="2.40.0"),
+            mock.patch.object(probe_hosts, "_probe_antigravity_live", return_value=(True, True, "")),
+        ):
+            # `--live` alone ONLY writes CLI evidence; interactive_block_verified & user_markdown_ok stay None!
+            self.assertEqual(probe_hosts.main(["--live"], root=p_root, home=p_home), 0)
+            prof1 = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+            self.assertEqual(prof1["schema_version"], 1)
+            self.assertIs(prof1["antigravity"]["cli_markdown_hook_ok"], True)
+            self.assertIs(prof1["antigravity"]["cli_terminate_verified"], True)
+            self.assertEqual(prof1["antigravity"]["cli_probe_surface"], "cli_print")
+            self.assertIsInstance(prof1["antigravity"]["cli_probed_at_ms"], int)
+            self.assertIsNone(prof1["antigravity"]["user_markdown_ok"])
+            self.assertIsNone(prof1["antigravity"]["interactive_block_verified"])
+            orig_cli_ts = prof1["antigravity"]["cli_probed_at_ms"]
+
+            # `--confirm-interactive` & `--confirm-codex-visible` record operator confirmations independently
+            time.sleep(0.02)
+            self.assertEqual(
+                probe_hosts.main(["--confirm-interactive", "--confirm-codex-visible"], root=p_root, home=p_home),
+                0,
+            )
+            prof2 = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+            self.assertIs(prof2["antigravity"]["interactive_block_verified"], True)
+            self.assertEqual(prof2["antigravity"]["interactive_surface"], "interactive_ui")
+            self.assertEqual(prof2["antigravity"]["interactive_verification_source"], "operator_confirmed")
+            self.assertIs(prof2["antigravity"]["user_markdown_ok"], True)
+            # Preserved CLI timestamp MUST NOT have been refreshed!
+            self.assertEqual(prof2["antigravity"]["cli_probed_at_ms"], orig_cli_ts)
+            orig_int_ts = prof2["antigravity"]["interactive_confirmed_at_ms"]
+            self.assertIs(prof2["codex"]["codex_system_message_visible"], True)
+            self.assertEqual(prof2["codex"]["codex_visibility_source"], "operator_confirmed")
+            orig_cx_vis_ts = prof2["codex"]["codex_visible_verified_at_ms"]
+
+            # Ordinary probe MUST preserve evidence verbatim & NEVER refresh capability timestamps!
+            time.sleep(0.02)
+            self.assertEqual(probe_hosts.main([], root=p_root, home=p_home), 0)
+            prof3 = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+            self.assertEqual(prof3["antigravity"]["cli_probed_at_ms"], orig_cli_ts)
+            self.assertEqual(prof3["antigravity"]["interactive_confirmed_at_ms"], orig_int_ts)
+            self.assertEqual(prof3["codex"]["codex_visible_verified_at_ms"], orig_cx_vis_ts)
+            orig_agy_probed_ts = prof3["antigravity"]["probed_at_ms"]
+
+            # P1-6: Concurrent/stale-snapshot locked merge MUST NOT clobber newer confirmed evidence!
+            real_probe_single = probe_hosts._probe_single_host
+            injected = {"done": False}
+
+            def _stale_snapshot_probe(host, user_home, *, live=False):
+                res = real_probe_single(host, user_home, live=live)
+                if host == "antigravity" and not injected["done"]:
+                    injected["done"] = True
+                    # Simulate a newer concurrent writer committing fresher live+interactive evidence
+                    # right before our ordinary probe enters the locked merge!
+                    time.sleep(0.02)
+                    newer_ts = now_ms()
+                    disk_cur = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+                    disk_cur["antigravity"]["cli_probed_at_ms"] = newer_ts
+                    disk_cur["antigravity"]["interactive_confirmed_at_ms"] = newer_ts
+                    (p_root / "probe_profile.json").write_text(json.dumps(disk_cur), encoding="utf-8")
+                    injected["newer_ts"] = newer_ts
+                return res
+
+            with mock.patch.object(probe_hosts, "_probe_single_host", side_effect=_stale_snapshot_probe):
+                self.assertEqual(probe_hosts.main([], root=p_root, home=p_home), 0)
+            prof_merged = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+            self.assertEqual(prof_merged["antigravity"]["cli_probed_at_ms"], injected["newer_ts"])
+            self.assertEqual(prof_merged["antigravity"]["interactive_confirmed_at_ms"], injected["newer_ts"])
+
+            # P0-2: Undetected probe clears capabilities and MUST NOT revive after binary path returns!
+            with (
+                mock.patch.object(probe_hosts, "_find_agy", return_value=None),
+                mock.patch.object(probe_hosts.shutil, "which", return_value=None),
+            ):
+                time.sleep(0.02)
+                self.assertEqual(probe_hosts.main([], root=p_root, home=p_home), 0)
+            prof_undet = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+            self.assertIs(prof_undet["antigravity"]["detected"], False)
+            self.assertIsNone(prof_undet["antigravity"]["interactive_block_verified"])
+            self.assertIsNone(prof_undet["antigravity"]["cli_terminate_verified"])
+            self.assertIsNone(prof_undet["antigravity"]["user_markdown_ok"])
+            self.assertIs(prof_undet["codex"]["codex_system_message_visible"], False)
+            # Binary path restored -> ordinary probe MUST keep interactive_block_verified=None (no revival!)
+            time.sleep(0.02)
+            self.assertEqual(probe_hosts.main([], root=p_root, home=p_home), 0)
+            prof_restored = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+            self.assertIs(prof_restored["antigravity"]["detected"], True)
+            self.assertIsNone(prof_restored["antigravity"]["interactive_block_verified"])
+            self.assertIsNone(prof_restored["antigravity"]["cli_terminate_verified"])
+
+            # P1-1: Stale process A (fresh_ts < existing_ts, older version OR detected=False)
+            # MUST NOT overwrite newer confirmed process B inside the lock!
+            time.sleep(0.02)
+            self.assertEqual(probe_hosts.main(["--confirm-interactive"], root=p_root, home=p_home), 0)
+            prof_b = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+            b_probed_ts = prof_b["antigravity"]["probed_at_ms"]
+            stale_ts = b_probed_ts - 500
+            stale_old_ver = {
+                "ok": True,
+                "detected": True,
+                "host_version": "1.0.0-old",
+                "host_binary_fingerprint": {"realpath": str(fake_bin.resolve()), "size": 1, "mtime_ns": 1},
+                "launch_surface": "interactive_ui_and_cli",
+                "hooks_config_sha256": "a" * 64,
+                "probe_ts": stale_ts,
+            }
+            merged_old_ver = probe_hosts._merge_host_entry(
+                "antigravity",
+                prof_b["antigravity"],
+                stale_old_ver,
+                merge_ts=now_ms(),
+                confirm_interactive=False,
+                confirm_codex_visible=False,
+            )
+            self.assertEqual(merged_old_ver["host_version"], "2.40.0")
+            self.assertIs(merged_old_ver["interactive_block_verified"], True)
+            stale_undet = {"ok": True, "detected": False, "probe_ts": stale_ts}
+            merged_undet = probe_hosts._merge_host_entry(
+                "antigravity",
+                prof_b["antigravity"],
+                stale_undet,
+                merge_ts=now_ms(),
+                confirm_interactive=False,
+                confirm_codex_visible=False,
+            )
+            self.assertIs(merged_undet["detected"], True)
+            self.assertIs(merged_undet["interactive_block_verified"], True)
+
+            # P1-A: invalidated_at_ms prevents delayed stale probe A (t=100) arriving at t=400
+            # after t=200 (undetected) -> t=300 (redetected) from reviving interactive_block_verified!
+            t0 = now_ms() - 10_000
+            t100, t200, t300, t400 = t0 + 100, t0 + 200, t0 + 300, t0 + 400
+            same_fp = dict(prof_b["antigravity"]["host_binary_fingerprint"])
+            same_sha = prof_b["antigravity"]["hooks_config_sha256"]
+            probe_a_100 = {
+                "ok": True,
+                "detected": True,
+                "host_version": "2.40.0",
+                "host_binary_fingerprint": same_fp,
+                "launch_surface": "interactive_ui_and_cli",
+                "hooks_config_sha256": same_sha,
+                "probe_ts": t100,
+                "ran_live": True,
+                "cli_markdown_hook_ok": True,
+                "cli_terminate_verified": True,
+                "live_err": "",
+                "live_ts": t100 + 10,
+            }
+            state_200 = probe_hosts._merge_host_entry(
+                "antigravity",
+                None,
+                {"ok": True, "detected": False, "probe_ts": t200},
+                merge_ts=t200,
+                confirm_interactive=False,
+                confirm_codex_visible=False,
+            )
+            self.assertIs(state_200["detected"], False)
+            self.assertEqual(state_200["invalidated_at_ms"], t200)
+            state_300 = probe_hosts._merge_host_entry(
+                "antigravity",
+                state_200,
+                {
+                    "ok": True,
+                    "detected": True,
+                    "host_version": "2.40.0",
+                    "host_binary_fingerprint": same_fp,
+                    "launch_surface": "interactive_ui_and_cli",
+                    "hooks_config_sha256": same_sha,
+                    "probe_ts": t300,
+                },
+                merge_ts=t300,
+                confirm_interactive=False,
+                confirm_codex_visible=False,
+            )
+            self.assertIs(state_300["detected"], True)
+            self.assertEqual(state_300["invalidated_at_ms"], t200)
+            self.assertIsNone(state_300["interactive_block_verified"])
+            state_400 = probe_hosts._merge_host_entry(
+                "antigravity",
+                state_300,
+                probe_a_100,
+                merge_ts=t400,
+                confirm_interactive=True,
+                confirm_codex_visible=False,
+            )
+            self.assertIsNone(state_400["interactive_block_verified"])
+            self.assertIsNone(state_400["cli_terminate_verified"])
+            self.assertEqual(state_400["invalidated_at_ms"], t200)
+
+            # P1-B: Same-millisecond conflict (fresh_ts == existing_ts) with conflicting identity
+            # OR detected=False vs detected=True conservatively keeps existing record unchanged!
+            same_ms_conflicting_id = dict(stale_old_ver, probe_ts=b_probed_ts)
+            merged_same_ms_id = probe_hosts._merge_host_entry(
+                "antigravity",
+                prof_b["antigravity"],
+                same_ms_conflicting_id,
+                merge_ts=now_ms(),
+                confirm_interactive=False,
+                confirm_codex_visible=False,
+            )
+            self.assertEqual(merged_same_ms_id["host_version"], "2.40.0")
+            self.assertIs(merged_same_ms_id["interactive_block_verified"], True)
+
+            same_ms_undet = {"ok": True, "detected": False, "probe_ts": b_probed_ts}
+            merged_same_ms_undet = probe_hosts._merge_host_entry(
+                "antigravity",
+                prof_b["antigravity"],
+                same_ms_undet,
+                merge_ts=now_ms(),
+                confirm_interactive=False,
+                confirm_codex_visible=False,
+            )
+            self.assertIs(merged_same_ms_undet["detected"], True)
+            self.assertIs(merged_same_ms_undet["interactive_block_verified"], True)
+
+            same_ms_det_over_undet = {
+                "ok": True,
+                "detected": True,
+                "host_version": "2.40.0",
+                "host_binary_fingerprint": same_fp,
+                "launch_surface": "interactive_ui_and_cli",
+                "hooks_config_sha256": same_sha,
+                "probe_ts": t200,
+            }
+            merged_same_ms_det = probe_hosts._merge_host_entry(
+                "antigravity",
+                state_200,
+                same_ms_det_over_undet,
+                merge_ts=t200,
+                confirm_interactive=True,
+                confirm_codex_visible=False,
+            )
+            self.assertIs(merged_same_ms_det["detected"], False)
+            self.assertIsNone(merged_same_ms_det["interactive_block_verified"])
+
+            # Mutating hooks.json resets live/confirmed evidence on next ordinary probe
+            agy_h.write_text('{"v": 2}\n', encoding="utf-8")
+            cx_h.write_text('{"cx": 2}\n', encoding="utf-8")
+            self.assertEqual(probe_hosts.main([], root=p_root, home=p_home), 0)
+            prof4 = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+            self.assertIsNone(prof4["antigravity"]["cli_terminate_verified"])
+            self.assertIsNone(prof4["antigravity"]["interactive_block_verified"])
+            self.assertIsNone(prof4["antigravity"]["user_markdown_ok"])
+            self.assertIs(prof4["codex"]["codex_system_message_visible"], False)
+            self.assertIsNone(prof4["codex"]["codex_visible_verified_at_ms"])
+
+        # Per-host fault isolation + fallback MUST NOT refresh original probed_at_ms!
+        pre_fail_probed = prof4["antigravity"]["probed_at_ms"]
+        time.sleep(0.02)
+        with (
+            mock.patch.object(probe_hosts, "_find_agy", side_effect=RuntimeError("agy-disk-fail")),
+            mock.patch.object(probe_hosts.shutil, "which", side_effect=_which_both),
+            mock.patch.object(probe_hosts, "_run_ver", return_value="1.0.0"),
+        ):
+            self.assertEqual(probe_hosts.main([], root=p_root, home=p_home), 0)
+            prof5 = json.loads((p_root / "probe_profile.json").read_text(encoding="utf-8"))
+            self.assertIn("agy-disk-fail", prof5["antigravity"]["last_probe_error"])
+            self.assertEqual(prof5["antigravity"]["probed_at_ms"], pre_fail_probed)
+            self.assertIs(prof5["codex"]["detected"], True)
+
+        # --- P0-2 & P0-3: unified strict profile validation + surface matching ---
+        val_root = self.tmp / "val_state"
+        val_root.mkdir()
+        val_hooks = self.tmp / "val_hooks.json"
+        val_hooks.write_text('{"ok": 1}\n', encoding="utf-8")
+        val_sha = hashlib.sha256(val_hooks.read_bytes()).hexdigest()
+        val_bin = self.tmp / "val_bin.exe"
+        val_bin.write_bytes(b"bin-v1")
+        st_v1 = val_bin.stat()
+        other_bin = self.tmp / "other_bin.exe"
+        other_bin.write_bytes(b"bin-other")
+
+        def _write_prof(obj: dict) -> None:
+            (val_root / "probe_profile.json").write_text(json.dumps(obj), encoding="utf-8")
+
+        t_ok = now_ms()
+        base_entry = {
+            "detected": True,
+            "probed_at_ms": t_ok,
+            "hooks_config_sha256": val_sha,
+            "host_binary_fingerprint": {"realpath": str(val_bin.resolve()), "size": st_v1.st_size, "mtime_ns": st_v1.st_mtime_ns},
+            "launch_surface": "interactive_ui_and_cli",
+            "interactive_surface": "interactive_ui",
+            "interactive_confirmed_at_ms": t_ok,
+            "interactive_block_verified": True,
+            "user_markdown_ok": True,
+        }
+        # Valid passes when expected binary matches
+        _write_prof({"schema_version": 1, "antigravity": dict(base_entry)})
+        self.assertIsNotNone(load_valid_probe_profile("antigravity", hooks_config_path=val_hooks, root=val_root, expected_binary_path=val_bin))
+        # Different installed binary path -> rejected!
+        self.assertIsNone(load_valid_probe_profile("antigravity", hooks_config_path=val_hooks, root=val_root, expected_binary_path=other_bin))
+        # detected=False -> rejected!
+        _write_prof({"schema_version": 1, "antigravity": dict(base_entry, detected=False)})
+        self.assertIsNone(load_valid_probe_profile("antigravity", hooks_config_path=val_hooks, root=val_root, expected_binary_path=val_bin))
+        # Missing host_binary_fingerprint (now REQUIRED) -> rejected!
+        no_fp = dict(base_entry)
+        no_fp.pop("host_binary_fingerprint")
+        _write_prof({"schema_version": 1, "antigravity": no_fp})
+        self.assertIsNone(load_valid_probe_profile("antigravity", hooks_config_path=val_hooks, root=val_root, expected_binary_path=val_bin))
+        # hooks_config_path=None -> rejected
+        _write_prof({"schema_version": 1, "antigravity": dict(base_entry)})
+        self.assertIsNone(load_valid_probe_profile("antigravity", hooks_config_path=None, root=val_root, expected_binary_path=val_bin))
+        # Missing schema_version -> rejected
+        _write_prof({"antigravity": dict(base_entry)})
+        self.assertIsNone(load_valid_probe_profile("antigravity", hooks_config_path=val_hooks, root=val_root, expected_binary_path=val_bin))
+        # Future timestamp (EVEN +1s, zero future grace!) -> rejected
+        fut = dict(base_entry, probed_at_ms=now_ms() + 1_000)
+        _write_prof({"schema_version": 1, "antigravity": fut})
+        self.assertIsNone(load_valid_probe_profile("antigravity", hooks_config_path=val_hooks, root=val_root, expected_binary_path=val_bin))
+        # Expired timestamp -> rejected
+        exp = dict(base_entry, probed_at_ms=now_ms() - PROFILE_TTL_MS - 10_000)
+        _write_prof({"schema_version": 1, "antigravity": exp})
+        self.assertIsNone(load_valid_probe_profile("antigravity", hooks_config_path=val_hooks, root=val_root, expected_binary_path=val_bin))
+        # Mismatched hooks_config_sha256 -> rejected
+        bad_sha = dict(base_entry, hooks_config_sha256="0" * 64)
+        _write_prof({"schema_version": 1, "antigravity": bad_sha})
+        self.assertIsNone(load_valid_probe_profile("antigravity", hooks_config_path=val_hooks, root=val_root, expected_binary_path=val_bin))
+        # Binary upgraded (size changed) -> rejected
+        _write_prof({"schema_version": 1, "antigravity": dict(base_entry)})
+        val_bin.write_bytes(b"bin-v2-upgraded-longer")
+        self.assertIsNone(load_valid_probe_profile("antigravity", hooks_config_path=val_hooks, root=val_root, expected_binary_path=val_bin))
+
+        # Surface matching & strict bools in evaluate_complexity_and_research
+        st_v2 = val_bin.stat()
+        fp_v2 = {"realpath": str(val_bin.resolve()), "size": st_v2.st_size, "mtime_ns": st_v2.st_mtime_ns}
+        old_ci = {k: os.environ.pop(k, None) for k in ("GUARDRAILS_AUTOMATION", "CI", "GITHUB_ACTIONS", "CODEX_CI", "NONINTERACTIVE")}
+        try:
+            heavy_t3 = "请从零搭一套三端通用的安全红队护栏体系底座，必须打磨到天花板别留暗病。"
+            with mock.patch("guardrails.complexity_gate.resolve_host_binary", return_value=val_bin):
+                # P0-1: Omitting launch_surface (with AGY_LAUNCH_SURFACE unset) MUST NOT block even with valid interactive_block_verified=True!
+                old_surf_env = os.environ.pop("AGY_LAUNCH_SURFACE", None)
+                try:
+                    _write_prof({"schema_version": 1, "antigravity": dict(base_entry, host_binary_fingerprint=fp_v2)})
+                    r_no_surf = evaluate_complexity_and_research(
+                        host="antigravity",
+                        session_id="s-no-surf",
+                        raw_prompt=heavy_t3,
+                        data={"modelName": "gemini-4-neon-low"},
+                        on_severe_mismatch="block_once",
+                        hooks_config_path=val_hooks,
+                        root=val_root,
+                    )
+                    self.assertEqual(r_no_surf["action"], "warn")
+                    self.assertEqual(r_no_surf["degraded_reason"], "unknown_launch_surface")
+                finally:
+                    if old_surf_env is not None:
+                        os.environ["AGY_LAUNCH_SURFACE"] = old_surf_env
+
+                # String "false" for interactive_block_verified MUST NOT block on interactive_ui!
+                _write_prof({"schema_version": 1, "antigravity": dict(base_entry, host_binary_fingerprint=fp_v2, interactive_block_verified="false")})
+                r_str_false = evaluate_complexity_and_research(
+                    host="antigravity",
+                    session_id="s-str-false",
+                    raw_prompt=heavy_t3,
+                    data={"modelName": "gemini-4-neon-low", "launch_surface": "interactive_ui"},
+                    on_severe_mismatch="block_once",
+                    hooks_config_path=val_hooks,
+                    root=val_root,
+                )
+                self.assertEqual(r_str_false["action"], "warn")
+                self.assertEqual(r_str_false["degraded_reason"], "interactive_block_unverified")
+
+                # CLI-only verified profile: warns on interactive_ui, BLOCKS on cli_print, warns on unknown surface!
+                t_cli = now_ms()
+                cli_only_entry = {
+                    "detected": True,
+                    "probed_at_ms": t_cli,
+                    "hooks_config_sha256": val_sha,
+                    "host_binary_fingerprint": fp_v2,
+                    "cli_probe_surface": "cli_print",
+                    "cli_probed_at_ms": t_cli,
+                    "cli_terminate_verified": True,
+                    "cli_markdown_hook_ok": True,
+                    "interactive_block_verified": None,
+                    "interactive_confirmed_at_ms": None,
+                    "interactive_surface": None,
+                    "user_markdown_ok": None,
+                }
+                _write_prof({"schema_version": 1, "antigravity": cli_only_entry})
+                r_int = evaluate_complexity_and_research(
+                    host="antigravity",
+                    session_id="s-surf-int",
+                    raw_prompt=heavy_t3,
+                    data={"modelName": "gemini-4-neon-low", "launch_surface": "interactive_ui"},
+                    on_severe_mismatch="block_once",
+                    hooks_config_path=val_hooks,
+                    root=val_root,
+                )
+                self.assertEqual(r_int["action"], "warn")
+                self.assertEqual(r_int["degraded_reason"], "interactive_block_unverified")
+
+                r_cli = evaluate_complexity_and_research(
+                    host="antigravity",
+                    session_id="s-surf-cli",
+                    raw_prompt=heavy_t3,
+                    data={"modelName": "gemini-4-neon-low", "launch_surface": "cli_print"},
+                    on_severe_mismatch="block_once",
+                    hooks_config_path=val_hooks,
+                    root=val_root,
+                )
+                self.assertEqual(r_cli["action"], "block")
+
+                r_bad_surf = evaluate_complexity_and_research(
+                    host="antigravity",
+                    session_id="s-surf-bad",
+                    raw_prompt=heavy_t3,
+                    data={"modelName": "gemini-4-neon-low", "launch_surface": "unknown_surface"},
+                    on_severe_mismatch="block_once",
+                    hooks_config_path=val_hooks,
+                    root=val_root,
+                )
+                self.assertEqual(r_bad_surf["action"], "warn")
+                self.assertEqual(r_bad_surf["degraded_reason"], "unsupported_launch_surface")
+
+                # --- P1-2: Codex visibility verification & honest degradation ---
+                r_cx_unver = evaluate_complexity_and_research(
+                    host="codex",
+                    session_id="s-cx-unver",
+                    raw_prompt=heavy_t3,
+                    data={"model": "gpt-5-mini", "reasoning_effort": "low"},
+                    on_severe_mismatch="warn_only",
+                    hooks_config_path=val_hooks,
+                    root=val_root,
+                )
+                self.assertEqual(r_cx_unver["action"], "warn")
+                self.assertEqual(r_cx_unver["mismatch_level"], "severe")
+                self.assertTrue(any("[COMPLEXITY_HINT]" in m for m in r_cx_unver["model_notices"]))
+                self.assertEqual(r_cx_unver["user_card"], "")
+                self.assertEqual(r_cx_unver["degraded_reason"], "codex_user_card_unverified")
+
+                _write_prof({
+                    "schema_version": 1,
+                    "codex": {
+                        "detected": True,
+                        "probed_at_ms": t_cli,
+                        "hooks_config_sha256": val_sha,
+                        "host_binary_fingerprint": fp_v2,
+                        "codex_system_message_visible": True,
+                        "codex_visible_verified_at_ms": t_cli,
+                        "codex_visibility_source": "operator_confirmed",
+                        "interactive_block_verified": False,
+                    },
+                })
+                r_cx_ver = evaluate_complexity_and_research(
+                    host="codex",
+                    session_id="s-cx-ver",
+                    raw_prompt=heavy_t3,
+                    data={"model": "gpt-5-mini", "reasoning_effort": "low"},
+                    on_severe_mismatch="warn_only",
+                    hooks_config_path=val_hooks,
+                    root=val_root,
+                )
+                self.assertEqual(r_cx_ver["action"], "warn")
+                self.assertIn("任务难度提醒", r_cx_ver["user_card"])
+                self.assertEqual(r_cx_ver["degraded_reason"], "")
+
+            # --- P1-1: Strict model allowlists & unknown host handling ---
+            self.assertEqual(detect_live_model_tier("unknown_host", {"model": "claude-opus-4-6", "effort": "high"}), ("claude-opus-4-6", "M_UNKNOWN"))
+            self.assertEqual(detect_live_model_tier("antigravity", {"modelName": "custom-orchestrator-mini"}), ("custom-orchestrator-mini", "M_UNKNOWN"))
+            self.assertEqual(detect_live_model_tier("codex", {"model": "gpt-50-unknown", "effort": "high"}), ("gpt-50-unknown", "M_UNKNOWN"))
+            self.assertEqual(detect_live_model_tier("codex", {"model": "codex-unregistered", "effort": "high"}), ("codex-unregistered", "M_UNKNOWN"))
+            self.assertEqual(detect_live_model_tier("codex", {"model": "unknown-local-7b", "effort": "high"}), ("unknown-local-7b", "M_UNKNOWN"))
+            self.assertEqual(detect_live_model_tier("codex", {"model": "gpt-5-mini"}), ("gpt-5-mini", "M_EFFORT_UNVERIFIED"))
+            self.assertEqual(detect_live_model_tier("codex", {"model": "gpt-5-mini", "effort": "low"}), ("gpt-5-mini", "M0"))
+            self.assertEqual(detect_live_model_tier("codex", {"model": "gpt-5-mini", "effort": "high"}), ("gpt-5-mini", "M2"))
+            self.assertEqual(detect_live_model_tier("codex", {"model": "gpt-5.4", "effort": "high"}), ("gpt-5.4", "M3"))
+            self.assertEqual(detect_live_model_tier("claude_code", {}), ("", "M_UNVERIFIED"))
+            self.assertEqual(detect_live_model_tier("claude_code", {"model": "unknown-opus-test", "effort": "high"}), ("unknown-opus-test", "M_UNKNOWN"))
+            self.assertEqual(detect_live_model_tier("claude_code", {"model": "claude-4-opus-fake", "effort": "high"}), ("claude-4-opus-fake", "M_UNKNOWN"))
+            self.assertEqual(detect_live_model_tier("claude_code", {"model": "claude-4-opus", "effort": "high"}), ("claude-4-opus", "M3"))
+            self.assertEqual(detect_live_model_tier("claude_code", {"model": "claude-4-5-sonnet-20250929"}), ("claude-4-5-sonnet-20250929", "M2"))
+            self.assertEqual(detect_live_model_tier("claude_code", {"model": "claude-haiku-4-5"}), ("claude-haiku-4-5", "M0"))
+            self.assertEqual(detect_live_model_tier("claude_code", {"model": "claude-sonnet-4-6"}), ("claude-sonnet-4-6", "M2"))
+            self.assertEqual(detect_live_model_tier("claude_code", {"model": "claude-opus-4-6"}), ("claude-opus-4-6", "M_EFFORT_UNVERIFIED"))
+            self.assertEqual(detect_live_model_tier("claude_code", {"model": "claude-opus-4-6", "effort": "high"}), ("claude-opus-4-6", "M3"))
+            self.assertEqual(detect_live_model_tier("claude_code", {"model": "claude-opus-4-6", "effort": "low"}), ("claude-opus-4-6", "M1"))
+            self.assertEqual(detect_live_model_tier("antigravity", {"modelName": "foo"}, {"foo": "M4"}), ("foo", "M_UNKNOWN"))
+            self.assertEqual(detect_live_model_tier("antigravity", {"modelName": "foo"}, {"foo": "M2"}), ("foo", "M2"))
+
+            # --- P1-3: Surgical strip_noise (preserves natural text alongside 400-char opaque blob!) ---
+            long_zh = "请帮我整体重构整个系统架构并完成安全红队审计，确保事务一致性与权限隔离无漏洞，" + ("详细背景说明与业务边界要求" * 28)
+            self.assertGreater(len(long_zh), 300)
+            self.assertIn("整体重构", strip_noise(long_zh))
+            self.assertEqual(score_complexity(strip_noise(long_zh))[1], "T3")
+            self.assertEqual(strip_noise("A" * 350), "")
+            mixed_blob = "/goal 架构重构，安全审计" + ("A" * 400)
+            r_blob = evaluate_complexity_and_research(
+                host="antigravity",
+                session_id="s-blob",
+                raw_prompt=mixed_blob,
+                data={"modelName": "gemini-4-neon-low"},
+                on_severe_mismatch="warn_only",
+                hooks_config_path=val_hooks,
+                root=val_root,
+            )
+            self.assertGreaterEqual(r_blob["score"], 70)
+            self.assertEqual(r_blob["task_tier"], "T3")
+            self.assertEqual(r_blob["action"], "warn")
+
+            # /goal + heavy task is NOT bypassed; pure /compact stays exempt
+            r_goal = evaluate_complexity_and_research(
+                host="antigravity",
+                session_id="s-goal",
+                raw_prompt="/goal 整体重构整个系统，完成安全审计并深度调研",
+                data={"modelName": "gemini-4-neon-low"},
+                on_severe_mismatch="warn_only",
+                hooks_config_path=val_hooks,
+                root=val_root,
+            )
+            self.assertEqual(r_goal["task_tier"], "T3")
+            self.assertEqual(r_goal["research_level"], 2)
+            self.assertEqual(r_goal["action"], "warn")
+            r_cmp = evaluate_complexity_and_research(
+                host="antigravity",
+                session_id="s-cmp",
+                raw_prompt="/compact",
+                data={"modelName": "gemini-4-neon-low"},
+                on_severe_mismatch="warn_only",
+                hooks_config_path=val_hooks,
+                root=val_root,
+            )
+            self.assertEqual(r_cmp["action"], "allow")
+            self.assertEqual(r_cmp["task_tier"], "T0")
+
+            # --- Bare `--force` MUST NOT bypass; standalone `[force]` / `就用当前档` still works ---
+            r_dash_force = evaluate_complexity_and_research(
+                host="antigravity",
+                session_id="s-df",
+                raw_prompt="整体重构整个系统，完成安全审计，禁止使用 --force 参数",
+                data={"modelName": "gemini-4-neon-low"},
+                on_severe_mismatch="warn_only",
+                hooks_config_path=val_hooks,
+                root=val_root,
+            )
+            self.assertEqual(r_dash_force["action"], "warn")
+            for force_prompt in ("[force] 重构整套体系", "重构整套体系 [force]", "就用当前档，重构整套体系"):
+                r_fp = evaluate_complexity_and_research(
+                    host="antigravity",
+                    session_id="s-fp",
+                    raw_prompt=force_prompt,
+                    data={"modelName": "gemini-4-neon-low"},
+                    on_severe_mismatch="warn_only",
+                    hooks_config_path=val_hooks,
+                    root=val_root,
+                )
+                self.assertEqual(r_fp["action"], "allow", f"Expected explicit force allow for {force_prompt!r}")
+
+            # --- P1-4: Comma/transition clause splitting + global vs local offline distinction ---
+            sc_comma, tier_comma, _ = score_complexity("只改标点，另外整体重构全仓，做安全审计")
+            self.assertEqual(sc_comma, 82)
+            self.assertEqual(tier_comma, "T3")
+            sc_mix, tier_mix, _ = score_complexity("整体重构，完成安全审计。说明文件只改标点")
+            self.assertEqual(tier_mix, "T3")
+            sc_short, tier_short, _ = score_complexity("重构整套体系")
+            self.assertIn(tier_short, ("T2", "T3"))
+            sc_narrow, _, _ = score_complexity("不要重构，只改这一行错别字")
+            self.assertLessEqual(sc_narrow, 44)
+            self.assertEqual(evaluate_research_level("第一项只看本地，第二项深度调研社区方案"), 2)
+            self.assertEqual(evaluate_research_level("这部分只看本地，但请深度调研 GitHub 最新方案"), 2)
+            self.assertEqual(evaluate_research_level("第一部分只看本地。第二部分深度调研社区案例"), 2)
+            self.assertEqual(evaluate_research_level("本轮禁止联网。深度调研社区方案。"), 0)
+            self.assertEqual(evaluate_research_level("只看本地，不要联网查这个 bug"), 0)
+
+            # --- P1-5: normalize_prompt_hash preserves leading/trailing whitespace & indentation ---
+            self.assertNotEqual(
+                normalize_prompt_hash("    run()\nnext()"),
+                normalize_prompt_hash("run()\nnext()"),
+            )
+            self.assertNotEqual(
+                normalize_prompt_hash("if ok:\n    a()\n    b()"),
+                normalize_prompt_hash("if ok:\n    a()\nb()"),
+            )
+            self.assertEqual(
+                normalize_prompt_hash("line1\r\n    line2"),
+                normalize_prompt_hash("line1\n    line2"),
+            )
+
+            # Zero DB touch on normal T0/T1/warn-only turns
+            fresh_root = self.tmp / "zero_db_root"
+            fresh_root.mkdir()
+            evaluate_complexity_and_research(
+                host="antigravity",
+                session_id="s-zero-db",
+                raw_prompt="帮我看看这行代码什么意思",
+                data={"modelName": "gemini-4-neon-low"},
+                on_severe_mismatch="block_once",
+                hooks_config_path=val_hooks,
+                root=fresh_root,
+            )
+            self.assertFalse((fresh_root / "guardrails.db").exists(), "Non-blocking T0/T1 turn MUST NOT create/touch SQLite DB")
+
+            # Concurrent atomic _redeem_or_record_block leaves <= 1 unconsumed row
+            race_root = self.tmp / "race_cg_root"
+            race_root.mkdir()
+            psha = normalize_prompt_hash("重构整套体系并审计")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+                futs = [
+                    ex.submit(_redeem_or_record_block, "antigravity", "s-race-cg", psha, "gemini-4-neon-low", 80, race_root)
+                    for _ in range(6)
+                ]
+                outcomes = [f.result() for f in futs]
+            self.assertEqual(outcomes.count(False), 3)
+            self.assertEqual(outcomes.count(True), 3)
+            conn_r = connect(race_root)
+            try:
+                unconsumed = conn_r.execute(
+                    "SELECT COUNT(*) FROM complexity_blocks WHERE host='antigravity' AND session_id='s-race-cg' AND consumed_at_ms IS NULL"
+                ).fetchone()[0]
+                self.assertLessEqual(unconsumed, 1)
+            finally:
+                conn_r.close()
+        finally:
+            for k, v in old_ci.items():
+                if v is not None:
+                    os.environ[k] = v
 
 
 if __name__ == "__main__":
