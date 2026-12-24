@@ -53,16 +53,21 @@ python -I -S -B -X utf8 guardrails/cli.py doctor
 - `doctor` takes no `--client` flag. One app is enough. Expect `[SKIP]` for absent or uninstalled apps and possibly an uninitialized ledger before the first run. An `[INFO]` about rules only or pending manual wiring means the hooks are inactive. Investigate any `[FAIL]` or nonzero exit. Never create unused app directories to make checks pass. A successful exit cannot prove the app loaded the hooks.
 - Ask the user to restart the selected app and personally inspect commands and trust prompts. In Codex, review and trust the four core hooks in `/hooks`. Follow the actual prompts elsewhere. Never click through or relax permissions for the user.
 
-## 5. Test with two messages
+## 5. Let the user test in a fresh chat
 
-Open a fresh chat in a blank test project. Keep title edits in chat, with no file writes. Ask the user to send these exact messages in separate turns. Recheck status and the app's events after each one.
+Once installed files, all four hook wirings, app restart, and user trust are confirmed, **hand live testing back to the user** — never fabricate broken links or fake errors just to force a trigger.
 
-1. **微调一下标题** (“Tweak the title”) → Expect the `🟠🐶 Rottie 防覆盖` reminder to preserve the body and change only the title.
-2. **好的** (“OK”) → Expect a normal acknowledgment without another edit reminder. Verify both new turns and rule out unrelated sessions. Emoji alone prove nothing.
+In a blank new chat (in-chat only, no file writes), the user can try a short self-contained prompt with a tiny sample draft included:
 
-Two other first lines depend on separate conditions. A missing `file:///` target at completion can lead to `🔴🐶 Rottie 交卷前拦了我一次` on retry (“Rottie stopped me once”, written as “1 次” in the Chinese demo, count omitted if unknown). Repeated feedback such as “没改好” followed by “还是老样子” can prompt `🟢🐶 Rottie 防死磕，三选一` (“Look it up, start fresh, or step back to simplify?”). Never fake a result for a test. No client blocks completion based on search counts.
+- **Quick everyday checks**:
+  1. **Orange (preserve what works)**: Send `Keep the first sentence unchanged and only tweak the second sentence: 'Come grab coffee this weekend. Arrive before 3 PM for buy-one-get-one-free.'` → Expect the `🟠🐶 Rottie 防覆盖` reminder to preserve the first sentence and shorten only the second.
+  2. **Quiet control (normal chat)**: Follow up with `OK` → Expect a normal reply with no extra edit reminder.
+  3. **Optional Black / Blue prompts**: Asking to double-check a prior claim without new evidence can trigger `⚫🐶` (check original first); asking to compare recent tools or draft from a project template can trigger `🔵🐶` (check primary docs / templates first).
+- **Condition-based watchdogs (triggered naturally during real work — do not fake them)**:
+  - `🔴🐶` (**Verify before done**): Blocks sign-off when edited code lacks relevant verification or when a reply includes a broken local `file:///` link (no client blocks on search counts).
+  - `🟢🐶` (**Break the loop**): Appears with a cooldown and three clear ways out (research pitfalls, start fresh with agreed conclusions, or step back and simplify) only when the same issue genuinely stalls across turns.
 
-Report evidence for installed files, four wired hooks, user trust and new events separately. List anything unverified. These two messages exercise prompt handling only.
+**Verify real wiring (emoji alone prove nothing)**: After chatting, re-run read-only `status --json` to confirm `turns_recorded` incremented for the selected app (ruling out unrelated sessions). Report installed files, four wired hooks, user trust, new recorded turns, and anything unverified separately. Be upfront that lightweight local rules cover roughly 70–80% of common high-frequency daily scenarios, not 100%, and never replace human review.
 
 ## Uninstall and recovery
 

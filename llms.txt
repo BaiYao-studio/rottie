@@ -9,7 +9,7 @@
 - Check that install supports `--client` before a one-app trial. The five text skills are shared. Static wiring and a successful doctor check do not prove live execution.
 - The Python 3.10+ standard-library core makes no network calls, uploads or model requests. The host, downloads and optional external reviewer have separate privacy and cost implications.
 - Coverage depends on events delivered by trusted hooks and typically handles roughly 70–80% of common high-frequency daily scenarios; edge phrasing or subtle drift cannot be 100% covered. Reminders cannot prove comprehension or factual accuracy. Rottie provides no OS sandbox.
-- Custom mechanical dog stickers are specific to the Crossnode custom client; native Claude Code, Codex, Cursor, and Antigravity UIs show colored dot + `🐶` text badges.
+- Out of the box, native Claude Code, Codex, Cursor, Antigravity, and stock Crossnode UIs show colored dot + `🐶` text badges; the mechanical dog stickers in the README are from the author's customized Crossnode UI, and all 5 transparent PNG stickers are included in `docs/images/` for anyone building themes or integrations. Companion multi-agent desktop workbench: https://github.com/ATtacK030130/CrossNode .
 
 ## Documentation
 

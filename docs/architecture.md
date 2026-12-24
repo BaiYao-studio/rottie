@@ -1,4 +1,4 @@
-# Rottie v3.4.0 Architecture, Evolution & 209-Test Suite
+# Rottie v3.4.0 Architecture, Evolution & 252-Test Suite
 
 English | [简体中文](architecture_zh.md) · [Back to Home](../README.md) · [Client Setup Guide](setup.md) · [Security Policy](../SECURITY.md)
 
@@ -40,13 +40,13 @@ flowchart TB
 | `v3.3.0` | **Undo safety net & OS redlines** | • Quietly saves local backups before edits (scanning out secrets first, without touching your Git history)<br>• Blocked dangerous Windows system edits and shortcut-following folder wipes<br>• Recognized mainstream test tools and rejected all-skipped “0 failed” fake passes<br>• Added pre-install lockout checks and 150+ adversarial self-tests | Roll back anytime if an edit goes sideways; dangerous deletes and empty test runs can’t slip through. |
 | `v3.4.0` | **Five-dog squad, sharper & calmer** | • Split into five color-coded mechanical watchdogs and let friendly greetings pass naturally<br>• Triggers loop-break only when truly stuck (cooldown + 3 clear options), supports observe/balanced/strict modes, and caps sign-off retries<br>• Checks whether verification actually matches what was edited; cuts false alarms on pasted URLs and reference blocks<br>• Added Cursor (4 clients total), single-app trial installs, and a safe AI review checklist<br>• Added a local-only read-only visual dashboard to inspect blocks and client health | Testing unrelated code no longer passes for your edit; quieter chat, clearer local status. |
 
-> **Technical anchors for developers & AI reviewers**: Pure Python 3.10+ stdlib (0 third-party deps, 0 network calls, 0 uploads) · Local 7-table SQLite ACID ledger · Human TTY 4-char lease gate (`guardrails-lease`, `exit 77` in Agent/non-TTY shells) · 72+ exit-code laundering & all-skipped test rejections · `ai-snap` zero-branch-pollution incremental snapshots with credential scan · Windows registry persistence & reparse-point delete redlines · 4 hosts (Antigravity / Codex / Claude Code / Cursor, `--client` single-host install) · Read-only loopback dashboard (`rottie dashboard`) & `AI_GUARDRAILS_MODE` (`observe`/`balanced`/`strict`) · Isolated Windows runs: `v3.3.0` 153 passed (2 skipped) → `v3.4.0` candidate **209 passed** (0 failed, 2 skipped).
+> **Technical anchors for developers & AI reviewers**: Pure Python 3.10+ stdlib (0 third-party deps, 0 network calls, 0 uploads) · Local 8-table SQLite ACID ledger · Human TTY 4-char lease gate (`guardrails-lease`, `exit 77` in Agent/non-TTY shells) · 72+ exit-code laundering & all-skipped test rejections · `ai-snap` zero-branch-pollution incremental snapshots with credential scan · Windows registry persistence & reparse-point delete redlines · 4 hosts (Antigravity / Codex / Claude Code / Cursor, `--client` single-host install) · Read-only loopback dashboard (`rottie dashboard`) & `AI_GUARDRAILS_MODE` (`observe`/`balanced`/`strict`) · Isolated Windows runs: `v3.3.0` 153 passed (2 skipped) → `v3.4.0` public release **252 passed** across 16 modules (254 total, 0 failed, 2 skipped).
 
 ---
 
 ## Core Architecture Details
 
-Zero-dependency Python 3.10+ standard-library local watchdog core (formerly *Agent Guardrails Kit*, now branded as **Rottie**) for **Claude Code**, **Codex**, **Antigravity**, and **Cursor** — four lifecycle hooks, one local 7-table SQLite ACID database (auto-safe WAL / DELETE fallback), a TTY-gated stage lease CLI, a scoped workspace pause brake, Windows anti-blast redlines, and a stealth incremental snapshot CLI (`ai-snap`). Core components require zero third-party packages and make zero network calls.
+Zero-dependency Python 3.10+ standard-library local watchdog core (formerly *Agent Guardrails Kit*, now branded as **Rottie**) for **Claude Code**, **Codex**, **Antigravity**, and **Cursor** — four lifecycle hooks, one local 8-table SQLite ACID database (auto-safe WAL / DELETE fallback), a TTY-gated stage lease CLI, a scoped workspace pause brake, Windows anti-blast redlines, and a stealth incremental snapshot CLI (`ai-snap`). Core components require zero third-party packages and make zero network calls.
 
 ```text
 $ pytest || true           → STOP GATE  "fixed" rejected (72+ laundered exit-code forms)
@@ -166,11 +166,11 @@ How `guardrails-lease` blocks agent-shell & non-interactive self-grant:
 
 See [SECURITY.md](../SECURITY.md) for the complete security boundary and private vulnerability reporting process:
 - **High-precision local watchdog against lazy, drifting, or shortcut-taking agents — not an OS security sandbox.** For untrusted execution, run inside containers/VMs or under a separate low-privilege OS account that cannot write to hook code or host configuration files.
-- **Core components are 100% local with zero telemetry.** The 4 lifecycle hooks, 7-table SQLite ledger, `guardrails-lease`, `guardrails-explain`, `ai-snap`, `secrets_scanner.py`, and `doctor.py` use only Python 3.10+ stdlib and make zero network requests.
+- **Core components are 100% local with zero telemetry.** The 4 lifecycle hooks, 8-table SQLite ledger, `guardrails-lease`, `guardrails-explain`, `ai-snap`, `secrets_scanner.py`, and `doctor.py` use only Python 3.10+ stdlib and make zero network requests.
 
 ---
 
-## Verification & Red-Team Suite (155 Tests)
+## Verification & Red-Team Suite (254 Tests Across 16 Modules)
 
 ```powershell
 # Windows PowerShell
@@ -183,7 +183,7 @@ python3 -I -S -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 **Platform Verification Status**:
-- **Windows 11**: Local run verified (`155 tests discovered across 9 modules; Windows 11 local run: 153 passed, 2 Unix-installer tests skipped`, plus isolated `--no-deps` wheel end-to-end verification of `version`, `explain`, `install`, `status`, and `uninstall`).
+- **Windows 11**: Isolated local run verified (**254 tests discovered across 16 modules; 252 passed, 0 failed, 2 macOS/Linux-only installer tests skipped**, plus zero-dependency wheel & checksum verification).
 - **macOS / Linux**: POSIX compatibility support covered by the [GitHub Actions CI](../.github/workflows/ci.yml) matrix on Python 3.10 & 3.12 (not locally real-machine verified).
 
 | Test Module | Coverage |
@@ -197,3 +197,6 @@ python3 -I -S -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 | `tests/test_batch_b_regressions.py` | Deterministic Batch B regressions: explicit `[guardrails WARN]` on `reset_turn()` failure across 3 hosts, strict production `script_dir/guardrails` binding (no parent fallback), PowerShell colon-bound `-Path:`/`-Recurse:$true` across 7 `Remove-Item` forms, quote/nested-paren `SetEnvironmentVariable` parser, interpreter-wrapped registry/persistence hard-deny, and direct-parent trust-marker containment |
 | `tests/test_explain_and_cli.py` | `guardrails-explain` read-only policy explanations (`ALLOW`/`ASK`/`DENY` across 3 hosts, 0 SQLite writes), unified `rottie` / `agent-guardrails-kit` CLI (`install`, `status`, ownership-safe 3-host `uninstall --remove-skills`, `version`, `explain`), anti-brick reparse-point check, custom `$CODEX_HOME`, and zero-dep `pyproject.toml` packaging |
 | `tests/test_verify_whitelist.py` | Cross-ecosystem verify command recognition (`uv run`, `poetry run`, `npx vitest`, `bun test`, `deno test`, `make test`, `dotnet test`, `mvn test`, `./gradlew test`, `cargo test`, `go test`, `rspec`, etc.), custom `extra_verify_commands` in `local_guard_overrides.json`, and all-skipped / Go `[no tests to run]` & `-json` fake-pass rejection |
+| `tests/test_v34_phase1.py` / `test_v34_phase2.py` | v3.4.0 Cursor 4th-client support, loopback `rottie dashboard`, daily metrics ledger table (8th table), and `AI_GUARDRAILS_MODE` (`observe`/`balanced`/`strict`) regressions |
+| `tests/test_client_selection.py` / `test_execution_receipts.py` | Single-client `--client` install/uninstall isolation, edit-vs-test scope checks, and syntax/build/unit receipt tiers |
+| `tests/test_rottie_feedback.py` / `test_revision_advice.py` / `test_skill_route_hints.py` | Five-watchdog color-coded reminders, natural greeting allowance, loop-break cooldown & 3-option menu, anti-false-positive negative controls, and companion Skill route hints |

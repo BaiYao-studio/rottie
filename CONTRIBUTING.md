@@ -36,5 +36,5 @@ CI automatically runs the test suite across Windows, macOS, and Linux on Python 
   1. Explain the concrete agent failure mode and why deterministic enforcement is warranted.
   2. Define narrow, well-bounded matching rules and preserve `NEVER_UNLOCK_DENY` invariants.
   3. Add unit tests covering **both** obfuscated bypass variants and benign everyday commands (false-positive check).
-  4. Verify multi-host protocol output parity (`Antigravity` `allow`/`force_ask`/`deny`, `Claude Code` `{}`/`ask`/`deny`, `Codex` `{}`/`deny`).
+  4. Verify multi-host protocol output parity (`Antigravity` `allow`/`force_ask`/`deny`, `Claude Code` `{}`/`ask`/`deny`, `Codex` `{}`/`deny`, `Cursor` `allow`/`deny` with `failClosed`).
 - **Host Adapters & Installers**: Preserve explicit `--host` binding, idempotent marker-based rule merging, unique timestamped `.bak-*` backups, isolated `python -I -S -X utf8` launch flags, and clean uninstall symmetry.

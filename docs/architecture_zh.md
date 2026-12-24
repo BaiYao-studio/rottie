@@ -1,4 +1,4 @@
-# Rottie v3.4.0 架构、持续演进与 209 项隔离实测
+# Rottie v3.4.0 架构、持续演进与 252 项隔离实测
 
 [English](architecture.md) | 简体中文 · [返回首页](../README_ZH.md) · [客户端接线指南](setup_zh.md) · [安全与隐私说明](../SECURITY.md)
 
@@ -40,13 +40,13 @@ flowchart TB
 | `v3.3.0` | **改坏能找回 + 护住电脑命门** | • AI 改文件前悄悄留本地底稿（先排掉账号密码，不弄乱原记录）<br>• 拦住乱改 Windows 系统设置，以及删快捷方式顺带删空真实文件夹的惨剧<br>• 认全各类正经检查，识破“题目全跳过、一题没做却报 0 报错”的假通过<br>• 装前先防误锁，经过 150 多种模拟捣乱自测才发版 | 改崩随时能吃“后悔药”找回原版，高危误删和“交白卷假通过”都混不过去。 |
 | `v3.4.0` | **五只小狗上岗，更准也不烦人** | • 升级成黑/橙/红/绿/蓝五只机械小狗分头盯梢，放开正常打招呼寒暄<br>• 只在真卡壳时喊停（带冷静期和三条出路），支持只观察/默认/严格三档自调，打回有上限不死循环<br>• 开始核对“查的是不是刚改的那处”，贴网址和大段参考资料大幅减少误报<br>• 新增 Cursor 凑齐四款软件，支持先挑一款试装，配《给 AI 的安全安检单》<br>• 新增纯本地可视化小仪表盘，随时看今天拦了多少次、各软件是否正常 | 拿别的检查糊弄这次改动再也混不过去；聊天自然少打扰，一眼看得清护栏状态。 |
 
-> **给开发者与 AI 审查的技术锚点**：核心纯 Python 3.10+ 标准库（0 第三方依赖、0 联网、0 上传）· 本地 SQLite 7 表事务库 · 物理终端 4 位码租约（`guardrails-lease`，Agent/非交互环境 `exit 77` 拒放行）· 72+ 种退出码洗白与全跳过测试拒认 · `ai-snap` 零分支污染增量快照与凭据扫描 · Windows 注册表持久化与重解析点删除防爆红线 · 四端支持（Antigravity / Codex / Claude Code / Cursor，`--client` 单端试装）· 只读本机回环面板（`rottie dashboard`）与三档强度（`AI_GUARDRAILS_MODE`）· Windows 隔离实测：`v3.3.0` 通过 153 项（跳 2），`v3.4.0` 候选通过 **209 项**（失败 0，跳 2）。
+> **给开发者与 AI 审查的技术锚点**：核心纯 Python 3.10+ 标准库（0 第三方依赖、0 联网、0 上传）· 本地 SQLite 8 表事务库 · 物理终端 4 位码租约（`guardrails-lease`，Agent/非交互环境 `exit 77` 拒放行）· 72+ 种退出码洗白与全跳过测试拒认 · `ai-snap` 零分支污染增量快照与凭据扫描 · Windows 注册表持久化与重解析点删除防爆红线 · 四端支持（Antigravity / Codex / Claude Code / Cursor，`--client` 单端试装）· 只读本机回环面板（`rottie dashboard`）与三档强度（`AI_GUARDRAILS_MODE`）· Windows 隔离实测：`v3.3.0` 通过 153 项（跳 2），`v3.4.0` 公开包通过 **252 项**（16 模块共 254 项，失败 0，跳 2）。
 
 ---
 
 ## 内核机制详述
 
-面向 **Claude Code**、**Codex**、**Antigravity** 与 **Cursor** 的零依赖确定性本地护栏内核（原名 *Agent Guardrails Kit*，现对外统一品牌为 **Rottie**）：纯 Python 3.10+ 标准库，四道生命周期钩子 + 7 表本地 SQLite 事务数据库（WAL / 安全 DELETE 自动降级）+ 物理终端门控的临时租约管理器 + 隔离暂停禁写刹车 + Windows 防爆红线 + 隐身增量快照 CLI（`ai-snap`）。核心组件无需任何第三方包、纯本地零联网。
+面向 **Claude Code**、**Codex**、**Antigravity** 与 **Cursor** 的零依赖确定性本地护栏内核（原名 *Agent Guardrails Kit*，现对外统一品牌为 **Rottie**）：纯 Python 3.10+ 标准库，四道生命周期钩子 + 8 表本地 SQLite 事务数据库（WAL / 安全 DELETE 自动降级）+ 物理终端门控的临时租约管理器 + 隔离暂停禁写刹车 + Windows 防爆红线 + 隐身增量快照 CLI（`ai-snap`）。核心组件无需任何第三方包、纯本地零联网。
 
 ```text
 $ pytest || true           → 门禁打回   报错伪装通过不认（72+ 变体）
@@ -166,11 +166,11 @@ $ guardrails-lease grant   → EXIT 77    代理/非交互环境禁止自批
 
 完整安全边界与私密漏洞上报通道请见 [SECURITY.md](../SECURITY.md)：
 - **这是防 AI 偷懒、跑偏、手滑的高精度本地看门狗，不是操作系统级安全沙箱。** 跑不可信代码请使用容器/虚拟机，或使用无法写入钩子脚本与宿主配置文件的独立低权限账户。
-- **核心组件 100% 纯本地零联网。** 四道钩子、7 表 SQLite 台账、租约管理器、`ai-snap`、`guardrails-explain`、凭据扫描器与体检器仅使用 Python 3.10+ 标准库，不发起任何网络请求。
+- **核心组件 100% 纯本地零联网。** 四道钩子、8 表 SQLite 台账、租约管理器、`ai-snap`、`guardrails-explain`、凭据扫描器与体检器仅使用 Python 3.10+ 标准库，不发起任何网络请求。
 
 ---
 
-## 测试与红队回归（155 项测试）
+## 测试与红队回归（16 模块 · 254 项测试）
 
 ```powershell
 # Windows PowerShell
@@ -183,7 +183,7 @@ python3 -I -S -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 **跨平台验证口径（实话实说）**：
-- **Windows 11**：已完成本机实测（共发现 9 个模块 155 项测试；Windows 11 本机实测 153 项通过，跳过 2 项 Unix 安装器测试，并已在隔离 `--no-deps` 虚拟环境中对真实构建 Wheel 完成 `version`/`explain`/`install`/`status`/`uninstall` 全流程端到端实测）。
+- **Windows 11**：已完成本机隔离实测（共发现 **16 个模块 254 项测试**；Windows 11 本机隔离实测 **252 项通过、0 失败**，跳过 2 项 macOS/Linux 专用安装器测试，并完成零依赖 Wheel 解包与校验和核验）。
 - **macOS / Linux**：提供 POSIX 兼容支持，由 [GitHub Actions CI](../.github/workflows/ci.yml) 矩阵（Python 3.10 与 3.12）自动覆盖，未宣称本地真机实测。
 
 | 测试模块 | 核心覆盖范围 |
@@ -197,3 +197,6 @@ python3 -I -S -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 | `tests/test_batch_b_regressions.py` | Batch B 确定性回归：三端 `reset_turn()` 失败显式输出 `[guardrails WARN]`、生产态严格绑定 `script_dir/guardrails`（禁止父目录回退）、7 种 `Remove-Item` 形式下 PowerShell 冒号参数 `-Path:`/`-Recurse:$true` 统一识别、引号/嵌套括号感知 `SetEnvironmentVariable` 解析、解释器包装的注册表/持久化硬拒，以及直接父目录信任锚点防护 |
 | `tests/test_explain_and_cli.py` | `guardrails-explain` 严格只读策略诊断（三端 `ALLOW`/`ASK`/`DENY`、零 SQLite 写入）、统一 `rottie` / `agent-guardrails-kit` CLI（`install`/`status`/归属安全三端 `uninstall --remove-skills`/`version`/`explain`）、防变砖重解析点预检、自定义 `$CODEX_HOME` 与零依赖 `pyproject.toml` 打包校验 |
 | `tests/test_verify_whitelist.py` | 跨生态验证命令白名单（`uv run`、`poetry run`、`npx vitest`、`bun test`、`deno test`、`make test`、`dotnet test`、`mvn test`、`./gradlew test`、`cargo test`、`go test`、`rspec` 等）、`local_guard_overrides.json` 自定义 `extra_verify_commands`，以及全跳过与 Go `[no tests to run]`/`-json` 假通过拒认 |
+| `tests/test_v34_phase1.py` / `test_v34_phase2.py` | v3.4.0 Cursor 四端支持、`rottie dashboard` 回环状态页、每日统计表（第 8 表）与三档模式（`AI_GUARDRAILS_MODE`）回归 |
+| `tests/test_client_selection.py` / `test_execution_receipts.py` | `--client` 单端试装/卸载隔离、改动与测试范围核对、区分语法检查/构建/测试回执 |
+| `tests/test_rottie_feedback.py` / `test_revision_advice.py` / `test_skill_route_hints.py` | 五只机械小狗分色提醒、自然寒暄放行、防死磕冷静期与精简三选一、反误判负样本与便签路由提示 |

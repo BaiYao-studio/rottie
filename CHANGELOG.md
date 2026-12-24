@@ -5,10 +5,10 @@ All notable changes to **Rottie** (formerly *Agent Guardrails Kit*) are document
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.4.0] - Unreleased
+## [3.4.0] - 2026-12-24
 
 ### Added
-- Five-watchdog mechanical squad visual refresh (`docs/images/hero-{zh,en}-{light,dark}.png`, five transparent mechanical dog stickers, updated `rottie-logo.jpg`), bilingual README showcase covering all five watchdogs with clear Crossnode custom-sticker vs. native colored-dot + `🐶` badge disclosure, and honest ~70–80% daily high-frequency coverage boundaries.
+- Five-watchdog mechanical squad visual refresh (`docs/images/hero-{zh,en}-{light,dark}.png`, five transparent mechanical dog stickers in `docs/images/`, updated `rottie-logo.jpg`), bilingual README showcase covering all five watchdogs with clear default colored-dot + `🐶` badge vs. author's customized Crossnode UI sticker disclosure, companion [Crossnode](https://github.com/ATtacK030130/CrossNode) highlight, and honest ~70–80% daily high-frequency coverage boundaries.
 - Upgraded offline interactive demo (`docs/index.html`) featuring all five mechanical watchdogs, catch-and-reject interactive replay, and a live Crossnode-sticker vs. native-badge preview toggle.
 - Native GitHub Mermaid flow diagram and dual-audience `v3.0 → v3.4.0` evolution guide in `docs/architecture_zh.md` and `docs/architecture.md` (replacing legacy static `v3.3` PNG diagrams).
 - Same-target feedback tracking, three quality modes (`observe`, `balanced`, `strict`) and bounded Stop retries. Research counts no longer block delivery.

@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `3.3.x` | Supported (active security fixes) |
-| `< 3.3` | Unsupported |
+| `3.4.x` | Supported (active security fixes) |
+| `< 3.4` | Unsupported |
 
 ## Security Boundary & Threat Model
 

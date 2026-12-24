@@ -39,7 +39,7 @@ From left to right, here is how the same everyday request plays out **without vs
 - **Honest coverage limits**: Built from first principles, Rottie covers **roughly 70–80% of common high-frequency daily scenarios**. Rare phrasing, sarcasm, implicit cues, or subtle edge-case drift cannot be 100% caught by lightweight local rules.
 - **Hard gates vs. reminders**: Missing relevant checks after code edits or broken local `file:///` Markdown links are blocked by Red before sign-off. The other four dogs inject pre-turn reminders that rely on the AI to follow and **cannot replace your own judgment**. Wiring and host trust are required. See [Security boundaries](SECURITY.md).
 
-In an isolated Windows run of the public candidate, **209 tests passed and 0 failed** (2 macOS/Linux-only tests skipped). [See the chat tests](tests/test_rottie_feedback.py)
+In an isolated Windows run of the public release, **252 tests passed and 0 failed** across 16 test modules (2 macOS/Linux-only tests skipped). [See the chat tests](tests/test_rottie_feedback.py)
 
 | App | How to activate it |
 | --- | --- |
