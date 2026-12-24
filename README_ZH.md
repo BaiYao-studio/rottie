@@ -1,6 +1,6 @@
 [**English**](README.md) · 简体中文
 
-# Rottie · 给 AI 的本地看门小队 · 3.4.0
+# Rottie · 给 AI 的本地看门小队 · 3.4.1
 
 [![最新发布](https://img.shields.io/github/v/release/BaiYao-studio/rottie)](https://github.com/BaiYao-studio/rottie/releases)
 [![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)

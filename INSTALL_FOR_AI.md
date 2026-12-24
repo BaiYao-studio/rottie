@@ -1,4 +1,4 @@
-# Rottie 安全安装单 · 给 AI · 3.4.0
+# Rottie 安全安装单 · 给 AI · 3.4.1
 
 [English](INSTALL_FOR_AI_EN.md) · [返回主页](README_ZH.md)
 

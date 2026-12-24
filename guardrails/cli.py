@@ -45,7 +45,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE.parent) not in sys.path:
     sys.path.insert(0, str(_HERE.parent))
 
-VERSION = "3.4.0"
+VERSION = "3.4.1"
 
 HOOK_FILES = (
     "anti_drift_hook.py",

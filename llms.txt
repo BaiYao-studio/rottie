@@ -17,7 +17,7 @@
 - [简体中文主页](README_ZH.md) — 五只机械小狗分工示例、能力边界与安装请求。
 - [Architecture & Evolution (EN)](docs/architecture.md) — native Mermaid flow, v3.0→v3.4.0 evolution and technical anchors.
 - [技术架构与演进 (ZH)](docs/architecture_zh.md) — 原生 Mermaid 流程图、v3.0→v3.4.0 演进与技术锚点。
-- [Changelog](CHANGELOG.md) — release-by-release record from v2.0.0 through v3.4.0.
+- [Changelog](CHANGELOG.md) — release-by-release record from v2.0.0 through v3.4.1.
 - [中文 AI 安装单](INSTALL_FOR_AI.md) — 审查、授权、试装、验收与卸载。
 - [English AI checklist](INSTALL_FOR_AI_EN.md) — review, consent, one-app trial, verification and removal.
 - [Security](SECURITY.md) — trust model, limitations and private reporting.

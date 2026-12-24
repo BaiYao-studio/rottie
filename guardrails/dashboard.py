@@ -214,7 +214,7 @@ def render_dashboard_html(
 ) -> str:
     """Render self-contained, zero-CDN, read-only local HTML dashboard."""
     init_lang = "en" if str(lang).lower().startswith("en") else "zh"
-    version_esc = html.escape(str(status.get("version") or "3.4.0"))
+    version_esc = html.escape(str(status.get("version") or "3.4.1"))
     if logo_data_uri.startswith("data:image/jpeg;base64,"):
         avatar_html = (
             f'<img class="avatar-img" src="{html.escape(logo_data_uri, quote=True)}" '

@@ -5,6 +5,11 @@ All notable changes to **Rottie** (formerly *Agent Guardrails Kit*) are document
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.1] - 2026-12-24
+
+### Changed
+- Upgraded bundled `skills/deep-research/SKILL.md` (`doc_checked_at: 2026-12-23`) to the latest hardened broad-to-narrow research discipline: vertical domain pools first + 30–60d primary / 61–90d supplemental freshness window, cross-domain GitHub high-star & anti-fake-star verification (account age, commit dumps, suspicious `.exe`/`.zip` attachments & README links), read-only anti-poisoning rules (never execute `curl|sh` / `irm|iex`, verify official ownership & read-only source audit before recommending any install command), mandatory concrete firsthand examples with direct page URLs (homepage-only marked unverified), and anti-oscillation stop-and-simplify closure rules.
+
 ## [3.4.0] - 2026-12-24
 
 ### Added
