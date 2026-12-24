@@ -169,7 +169,7 @@ def grant_lease(
             raise ValueError(f"Refusing NEVER_UNLOCK protected path: {cp} ({nu})")
         ns = norm_slash(cp)
         for forbidden_seg in (
-            "/.gemini/config", "/.codex", "/.claude",
+            "/.gemini/config", "/.codex", "/.claude", "/.cursor/hooks", "/.cursor/rules",
             "/.agents/hooks", "/.git/hooks", "/.ssh", "/ai-guardrails-state",
         ):
             if forbidden_seg in ns:

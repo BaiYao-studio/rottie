@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Stage-Only Lease Manager CLI (`guardrails-lease`, v3.3).
+"""Stage-Only Lease Manager CLI (`guardrails-lease`, v3.4.0).
 
 Subcommands: grant | status | revoke | reset-trip | export-audit | stats | prune
 
@@ -344,7 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="guardrails-lease",
         description=(
-            "Stage-Only Lease Manager (v3.3) — anti-accidental / anti-non-interactive self-grant "
+            "Stage-Only Lease Manager (v3.4.0) — anti-accidental / anti-non-interactive self-grant "
             "safeguard (防非交互误签发与脚本自签; default single-host, explicit multi-host opt-in)."
         ),
     )

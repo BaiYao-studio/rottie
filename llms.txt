@@ -1,0 +1,25 @@
+# Rottie
+
+> Local guardrails for AI coding assistants. Rottie prompts agents to check originals and preserve approved edits. It can flag missing local file links and send unsupported completion claims back for verification.
+
+## Before installation
+
+- Read the source first. Pin the revision, show changes and backups, and wait for approval. The user decides trust.
+- Antigravity wires automatically. Codex, Claude Code and Cursor require manual configuration merges. All clients treat search counts as informational. AI_GUARDRAILS_MODE defaults to balanced.
+- Check that install supports `--client` before a one-app trial. The five text skills are shared. Static wiring and a successful doctor check do not prove live execution.
+- The Python 3.10+ standard-library core makes no network calls, uploads or model requests. The host, downloads and optional external reviewer have separate privacy and cost implications.
+- Coverage depends on events delivered by trusted hooks and typically handles roughly 70–80% of common high-frequency daily scenarios; edge phrasing or subtle drift cannot be 100% covered. Reminders cannot prove comprehension or factual accuracy. Rottie provides no OS sandbox.
+- Custom mechanical dog stickers are specific to the Crossnode custom client; native Claude Code, Codex, Cursor, and Antigravity UIs show colored dot + `🐶` text badges.
+
+## Documentation
+
+- [English overview](README.md) — five-watchdog examples, limits and a copyable install request.
+- [简体中文主页](README_ZH.md) — 五只机械小狗分工示例、能力边界与安装请求。
+- [Architecture & Evolution (EN)](docs/architecture.md) — native Mermaid flow, v3.0→v3.4.0 evolution and technical anchors.
+- [技术架构与演进 (ZH)](docs/architecture_zh.md) — 原生 Mermaid 流程图、v3.0→v3.4.0 演进与技术锚点。
+- [Changelog](CHANGELOG.md) — release-by-release record from v2.0.0 through v3.4.0.
+- [中文 AI 安装单](INSTALL_FOR_AI.md) — 审查、授权、试装、验收与卸载。
+- [English AI checklist](INSTALL_FOR_AI_EN.md) — review, consent, one-app trial, verification and removal.
+- [Security](SECURITY.md) — trust model, limitations and private reporting.
+- [English setup](docs/setup.md) — hook wiring examples for each client.
+- [中文接线指南](docs/setup_zh.md) — 各端配置示例与信任步骤。

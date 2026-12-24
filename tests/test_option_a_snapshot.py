@@ -403,8 +403,8 @@ class TestOptionAGatesG1ToG5(unittest.TestCase):
             (seed / "big_remote.txt").write_text("remote-only promisor blob\n", encoding="utf-8")
             _git(seed, "add", "big_remote.txt")
             _git(seed, "commit", "-q", "-m", "add remote blob")
-            _git(seed, "remote", "add", "origin", str(upstream))
-            _git(seed, "push", "-q", "origin", "HEAD:refs/heads/main")
+            # Seed the bare fixture locally.
+            _git(upstream, "fetch", "-q", "--no-tags", str(seed), "HEAD:refs/heads/main")
             missing_oid = _git(seed, "rev-parse", "HEAD:big_remote.txt").stdout.decode().strip()
 
             # Build upload-pack probe wrapper (Git invokes uploadpack via sh on Windows & POSIX)

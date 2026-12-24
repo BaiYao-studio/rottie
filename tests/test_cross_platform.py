@@ -316,9 +316,11 @@ class TestBlindReviewCli(unittest.TestCase):
 
         en = _blocks("docs/setup.md")
         zh = _blocks("docs/setup_zh.md")
-        self.assertEqual(len(en), 2)
+        self.assertEqual(len(en), 3)
         self.assertEqual(en, zh)
         claude_pre = en[1]["hooks"]["PreToolUse"][0]
+        self.assertEqual(en[2].get("version"), 1)
+        self.assertTrue(en[2]["hooks"]["preToolUse"][0].get("failClosed"))
         matcher = re.compile(claude_pre["matcher"])
         for tool in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "mcp__fastsh__run"):
             self.assertIsNotNone(matcher.fullmatch(tool), f"Claude PreToolUse matcher missed {tool}")

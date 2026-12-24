@@ -15,6 +15,7 @@ import json
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 
 
@@ -107,6 +108,8 @@ def _preimport_verify_trusted_root(script_file: str) -> Path:
         home / ".gemini" / "config" / "hooks" / "guardrails-kit",
         home / ".claude" / "hooks",
         home / ".claude" / "hooks" / "guardrails-kit",
+        home / ".cursor" / "hooks",
+        home / ".cursor" / "hooks" / "guardrails-kit",
         codex_home / "hooks",
         codex_home / "hooks" / "guardrails-kit",
         home / ".codex" / "hooks",
@@ -143,7 +146,7 @@ try:
     _PKG_ROOT = _preimport_verify_trusted_root(__file__)
 except Exception as _trust_exc:
     _msg = f"[UNTRUSTED_HOOK_ROOT] 拒绝在非受信任目录或含重解析点路径加载 Hook（{_trust_exc}）。"
-    sys.stderr.write(_msg + "\n")
+    sys.stderr.buffer.write((_msg + "\n").encode("utf-8", "backslashreplace"))
     _h = _preimport_peek_host()
     if _h in ("codex", "claude_code"):
         _out = {
@@ -155,14 +158,14 @@ except Exception as _trust_exc:
         }
     else:
         _out = {"decision": "deny", "reason": _msg}
-    sys.stdout.write(json.dumps(_out, ensure_ascii=False, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+    sys.stdout.buffer.write((json.dumps(_out, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "backslashreplace"))
+    sys.stdout.buffer.flush()
     raise SystemExit(0)
 
 if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
-from guardrails.db import append_nonblocking_audit  # noqa: E402
+from guardrails.db import append_nonblocking_audit, record_hook_metric_nonblocking  # noqa: E402
 from guardrails.path_guard import DEFAULT_PROTECTED_REGEXES, expand_path_text  # noqa: E402
 from guardrails.policy import evaluate_pre_tool  # noqa: E402
 from guardrails.protocol import (  # noqa: E402
@@ -206,6 +209,7 @@ def _audit_nonblocking_safe(
 
 
 def main() -> int:
+    t0 = time.perf_counter()
     explicit_host = parse_explicit_host()
     protocol = explicit_host or "antigravity"
     raw = ""
@@ -219,6 +223,7 @@ def main() -> int:
             anchor_file=Path(__file__),
             explicit_host=explicit_host,
         )
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         if decision in ("ask", "deny") and not meta.get("lease_logged"):
             try:
                 tool_name, _, _ = extract_tool_call(data)
@@ -227,7 +232,7 @@ def main() -> int:
             _audit_nonblocking_safe(
                 "PRE_TOOL_DECISION",
                 decision.upper(),
-                {"tool": tool_name, "reason": reason[:240]},
+                {"tool": tool_name, "reason": reason[:240], "elapsed_ms": elapsed_ms},
                 rule_id=str(meta.get("rule_id") or decision.upper()),
                 host=protocol,
                 session_id=session_id,
@@ -290,6 +295,11 @@ def main() -> int:
             session_id=session_id,
         )
         return emit_json(format_pre_tool(protocol, "deny", reason))
+    finally:
+        try:
+            record_hook_metric_nonblocking(protocol, "self_protect", int(round((time.perf_counter() - t0) * 1000)))
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

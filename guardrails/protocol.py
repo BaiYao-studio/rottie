@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-VALID_HOSTS = ("antigravity", "claude_code", "codex")
+VALID_HOSTS = ("antigravity", "claude_code", "codex", "cursor")
 
 WRITE_TOOLS = {
     "write_file",
@@ -36,6 +36,8 @@ WRITE_TOOLS = {
     "MultiEdit",
     "NotebookEdit",
     "apply_patch",
+    "StrReplace",
+    "Delete",
 }
 
 RUN_TOOLS = {
@@ -46,6 +48,8 @@ RUN_TOOLS = {
     "PowerShell",
     "shell",
     "exec_command",
+    "Shell",
+    "ShellExecution",
 }
 
 MCP_SHELL_TOOLS = {
@@ -106,7 +110,10 @@ def read_stdin_json(max_bytes: int = 2 * 1024 * 1024) -> tuple[dict[str, Any], s
             raw_prefix=prefix,
             oversized=True,
         )
-    raw = raw_bytes.decode("utf-8-sig", errors="replace")
+    try:
+        raw = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise PayloadReadError("Invalid UTF-8 hook input") from exc
     if not raw.strip():
         return {}, raw
     try:
@@ -118,34 +125,63 @@ def read_stdin_json(max_bytes: int = 2 * 1024 * 1024) -> tuple[dict[str, Any], s
     return data, raw
 
 
+def quality_mode() -> str:
+    mode = os.environ.get("AI_GUARDRAILS_MODE", "").strip().lower()
+    return mode if mode in ("observe", "strict") else "balanced"
+
+
 def emit_json(obj: dict[str, Any]) -> int:
     line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
-    try:
-        sys.stdout.buffer.write(line.encode("utf-8"))
+    if hasattr(sys.stdout, "buffer"):
+        sys.stdout.buffer.write(line.encode("utf-8", "backslashreplace"))
         sys.stdout.buffer.flush()
-    except Exception:
-        sys.stdout.write(line)
+    else:
+        sys.stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
         sys.stdout.flush()
     return 0
 
 
+_CURSOR_HOOK_EVENTS = frozenset({
+    "beforeSubmitPrompt",
+    "preToolUse",
+    "postToolUse",
+    "postToolUseFailure",
+    "beforeShellExecution",
+    "afterShellExecution",
+    "beforeMCPExecution",
+    "afterMCPExecution",
+    "beforeReadFile",
+    "afterFileEdit",
+    "stop",
+})
+
+
 def detect_protocol(data: dict[str, Any], explicit_host: str = "") -> str:
-    """Return 'antigravity', 'codex', or 'claude_code' (explicit host takes top priority)."""
+    """Return 'antigravity', 'codex', 'claude_code', or 'cursor' (explicit host takes top priority)."""
     if explicit_host in VALID_HOSTS:
         return explicit_host
     if any(k in data for k in ("toolCall", "hookEventName", "lastUserInput", "terminationReason", "executionNum", "conversationId")):
         return "antigravity"
     host = str(data.get("client") or data.get("host") or "").lower()
+    if "cursor" in host:
+        return "cursor"
     if "codex" in host:
         return "codex"
     if "claude" in host:
         return "claude_code"
     tp = str(data.get("transcript_path") or data.get("transcriptPath") or "").replace("\\", "/").lower()
+    if "/.cursor/" in tp:
+        return "cursor"
     if "/.codex/" in tp or "codex-sessions" in tp:
         return "codex"
     if "/.claude/" in tp:
         return "claude_code"
+    ev_name = str(data.get("hook_event_name") or "")
+    if ev_name in _CURSOR_HOOK_EVENTS or "conversation_id" in data or "workspace_roots" in data:
+        return "cursor"
     tool_name = str(data.get("tool_name") or data.get("toolName") or "")
+    if tool_name in ("StrReplace", "ShellExecution"):
+        return "cursor"
     if tool_name in ("apply_patch", "exec_command", "shell"):
         return "codex"
     if any(k in data for k in ("hook_event_name", "tool_name", "tool_input", "stop_hook_active", "session_id")):
@@ -165,6 +201,8 @@ def format_pre_tool(
     if decision == "lease_allow":
         if protocol == "antigravity":
             return {"decision": "allow"}
+        if protocol == "cursor" and claude_auto_allow:
+            return {"continue": True, "permission": "allow", "agent_message": reason}
         if protocol == "claude_code" and claude_auto_allow:
             return {
                 "hookSpecificOutput": {
@@ -178,6 +216,20 @@ def format_pre_tool(
         if decision == "ask":
             return {"decision": "force_ask", "reason": reason}
         return {"decision": "deny", "reason": reason}
+    if protocol == "cursor":
+        if decision == "ask":
+            return {
+                "continue": True,
+                "permission": "ask",
+                "user_message": reason,
+                "agent_message": reason,
+            }
+        return {
+            "continue": False,
+            "permission": "deny",
+            "user_message": reason,
+            "agent_message": reason,
+        }
     if decision == "ask" and protocol == "claude_code":
         return {
             "hookSpecificOutput": {
@@ -215,6 +267,8 @@ def format_stop(protocol: str, block: bool, reason: str = "") -> dict[str, Any]:
     safe_reason = (reason or "").strip() or "[出门硬验收拦截] 检测到未闭环校验项，请完成核查后再结束。"
     if protocol == "antigravity":
         return {"decision": "continue", "reason": safe_reason}
+    if protocol == "cursor":
+        return {"followup_message": safe_reason}
     return {"decision": "block", "reason": safe_reason}
 
 
@@ -226,6 +280,13 @@ def format_prompt_inject(protocol: str, message: str, *, user_card: str = "") ->
         if user_card:
             sm["metadata"] = {"user_markdown": user_card}
         return {"injectSteps": [{"systemMessage": sm}]}
+    if protocol == "cursor":
+        out_c: dict[str, Any] = {"continue": True}
+        if user_card:
+            out_c["user_message"] = user_card
+        if message:
+            out_c["agent_message"] = message
+        return out_c
     out: dict[str, Any] = {}
     if user_card:
         out["systemMessage"] = user_card
@@ -244,11 +305,13 @@ def format_prompt_block(protocol: str, reason: str) -> dict[str, Any]:
             "injectSteps": [{"errorMessage": {"userMessage": safe_reason}}],
             "terminationBehavior": "terminate",
         }
+    if protocol == "cursor":
+        return {"continue": False, "user_message": safe_reason}
     return {"decision": "block", "reason": safe_reason}
 
 
 def extract_session_id(data: dict[str, Any]) -> str:
-    for k in ("conversationId", "session_id", "transcriptPath", "transcript_path"):
+    for k in ("conversationId", "conversation_id", "session_id", "transcriptPath", "transcript_path"):
         v = data.get(k)
         if isinstance(v, str) and v.strip():
             return v.strip()
@@ -389,6 +452,10 @@ def extract_post_tool_outcome(protocol: str, data: dict[str, Any]) -> tuple[bool
 
 def extract_tool_call(data: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
     cwd = str(data.get("cwd") or "")
+    if not cwd:
+        ws_roots = data.get("workspace_roots")
+        if isinstance(ws_roots, list) and ws_roots and isinstance(ws_roots[0], str):
+            cwd = ws_roots[0].strip()
     call = data.get("toolCall")
     if isinstance(call, dict):
         name = str(call.get("name") or "")

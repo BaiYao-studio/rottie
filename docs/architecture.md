@@ -1,8 +1,52 @@
-# Rottie v3.3 Architecture, Anti-Bypass Mechanics & 156-Test Suite
+# Rottie v3.4.0 Architecture, Evolution & 209-Test Suite
 
 English | [简体中文](architecture_zh.md) · [Back to Home](../README.md) · [Client Setup Guide](setup.md) · [Security Policy](../SECURITY.md)
 
-Zero-dependency Python 3.10+ standard-library local watchdog core (formerly *Agent Guardrails Kit*, now branded as **Rottie**) for **Claude Code**, **Codex**, and **Antigravity** — four lifecycle hooks, one local 7-table SQLite ACID database (auto-safe WAL / DELETE fallback), a TTY-gated stage lease CLI, a scoped workspace pause brake, Windows anti-blast redlines, and a stealth incremental snapshot CLI (`ai-snap`). Core components require zero third-party packages and make zero network calls.
+## How Rottie checks a single edit
+
+Suppose you ask: **“Only change the page title, keep the original colors.”**
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 640
+---
+flowchart TB
+    A("1. On Request<br/>Remind: edit title only") -.-> L
+    B("2. Before Action<br/>Block high-risk commands") -.-> L
+    C("3. After Action<br/>Log edits & test runs") -.-> L
+    D("4. Before Sign-Off<br/>Send back if unverified") -.-> L
+    L("Local Ledger · SQLite  |  Tracks edits, checks, and pause locks on your machine")
+    classDef orange fill:#fff4e6,stroke:#e58a37,stroke-width:1.6px,color:#843e10
+    classDef blue fill:#eaf4ff,stroke:#5197e1,stroke-width:1.6px,color:#164a84
+    classDef green fill:#e6f8f1,stroke:#37a881,stroke-width:1.6px,color:#095c46
+    classDef red fill:#fff0ee,stroke:#eb6d61,stroke-width:1.6px,color:#982f2c
+    classDef ledger fill:#f6f8fa,stroke:#8795a5,color:#252d38
+    class A orange
+    class B blue
+    class C green
+    class D red
+    class L ledger
+```
+
+> Rottie verifies local edit and check records, covering roughly 70–80% of common high-frequency daily scenarios. You still eyeball the final visual result yourself.
+
+## How Rottie evolved from v3.0 to v3.4.0
+
+| Version | Focus | What changed (plain English) | Why it helps you |
+| --- | --- | --- | --- |
+| `v3.0.0` | **Local ledger & hard rules** | • Built a persistent local ledger tracking edits, checks, and stop requests<br>• Required human 4-digit terminal approval for risky actions; locked hard redlines permanently<br>• Added 10-minute pause brake on “stop” and loop warnings when stuck<br>• Blocked unverified “all fixed” claims and caught 70+ fake-pass command tricks | No more trusting verbal “all fixed” claims; risky moves and fake checks get stopped early. |
+| `v3.3.0` | **Undo safety net & OS redlines** | • Quietly saves local backups before edits (scanning out secrets first, without touching your Git history)<br>• Blocked dangerous Windows system edits and shortcut-following folder wipes<br>• Recognized mainstream test tools and rejected all-skipped “0 failed” fake passes<br>• Added pre-install lockout checks and 150+ adversarial self-tests | Roll back anytime if an edit goes sideways; dangerous deletes and empty test runs can’t slip through. |
+| `v3.4.0` | **Five-dog squad, sharper & calmer** | • Split into five color-coded mechanical watchdogs and let friendly greetings pass naturally<br>• Triggers loop-break only when truly stuck (cooldown + 3 clear options), supports observe/balanced/strict modes, and caps sign-off retries<br>• Checks whether verification actually matches what was edited; cuts false alarms on pasted URLs and reference blocks<br>• Added Cursor (4 clients total), single-app trial installs, and a safe AI review checklist<br>• Added a local-only read-only visual dashboard to inspect blocks and client health | Testing unrelated code no longer passes for your edit; quieter chat, clearer local status. |
+
+> **Technical anchors for developers & AI reviewers**: Pure Python 3.10+ stdlib (0 third-party deps, 0 network calls, 0 uploads) · Local 7-table SQLite ACID ledger · Human TTY 4-char lease gate (`guardrails-lease`, `exit 77` in Agent/non-TTY shells) · 72+ exit-code laundering & all-skipped test rejections · `ai-snap` zero-branch-pollution incremental snapshots with credential scan · Windows registry persistence & reparse-point delete redlines · 4 hosts (Antigravity / Codex / Claude Code / Cursor, `--client` single-host install) · Read-only loopback dashboard (`rottie dashboard`) & `AI_GUARDRAILS_MODE` (`observe`/`balanced`/`strict`) · Isolated Windows runs: `v3.3.0` 153 passed (2 skipped) → `v3.4.0` candidate **209 passed** (0 failed, 2 skipped).
+
+---
+
+## Core Architecture Details
+
+Zero-dependency Python 3.10+ standard-library local watchdog core (formerly *Agent Guardrails Kit*, now branded as **Rottie**) for **Claude Code**, **Codex**, **Antigravity**, and **Cursor** — four lifecycle hooks, one local 7-table SQLite ACID database (auto-safe WAL / DELETE fallback), a TTY-gated stage lease CLI, a scoped workspace pause brake, Windows anti-blast redlines, and a stealth incremental snapshot CLI (`ai-snap`). Core components require zero third-party packages and make zero network calls.
 
 ```text
 $ pytest || true           → STOP GATE  "fixed" rejected (72+ laundered exit-code forms)
@@ -52,18 +96,12 @@ $ guardrails-lease grant   → EXIT 77    Agent/CI env or non-TTY rejected
 
 ## Architecture (Four Hooks + 7-Table SQLite ACID Database + TTY Lease Gate)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/architecture-en.png">
-  <source media="(prefers-color-scheme: light)" srcset="images/architecture-en-light.png">
-  <img alt="Rottie v3.3 Architecture" src="images/architecture-en.png">
-</picture>
-
 All hooks launch in isolated `python -I -S -X utf8` mode (isolating `PYTHON*` environment variables, user-site, and `site-packages` startup paths) and share one local stdlib SQLite database at `~/.cache/ai-guardrails-state/guardrails.db` (auto-safe `WAL` on verified fixed SQLite builds `>= 3.51.3`, `3.50.x >= 3.50.7`, or `3.44.x >= 3.44.6`, or strictly asserted `PRAGMA journal_mode=DELETE` fallback on other builds, `synchronous=FULL`, `BEGIN IMMEDIATE`) across **7 orthogonal tables**: `leases`, `lease_ops`, `audit_events`, `turn_ledgers`, `complexity_blocks`, `workspace_pauses`, and `subagent_bindings`.
 
 ### 1. `PreInvocation` / `UserPromptSubmit` — `hooks/anti_drift_hook.py`
 - **Noise sanitizer (`guardrails/sanitizer.py`)**: Strips `<SYSTEM_MESSAGE>`, pasted attachments, fenced/inline code, and `>` blockquotes before matching, reducing false triggers on pasted docs while preserving explicit user constraints.
 - **Universal complexity gate & scoped pause brake (`guardrails/complexity_gate.py`)**: Domain-agnostic `[0, 100]` scoring across coding, writing, planning, and deep research. Saying *"hold on / let's plan first"* (`别着急 / 先听规划`) sets `session_paused=1` and records a 10-minute scoped pause in `workspace_pauses` keyed by `(cwd_key, source_host, source_session)` — freezing active high-cost leases and blocking writes from the paused session and its subagents without interfering with independent sibling windows.
-- **High-precision sentinels**: Anti-flip-flop reminder on evidence-free pushback (nudges the agent to verify facts before rewriting), `turn >= 3` clean-handoff trigger, and two-tier broad-to-narrow deep-research discipline (suppressed on explicit offline/no-tools, meta-discussion, or future-plan prompts).
+- Separate instructions from reference material. Same-target evidence drives `NORMAL → WATCH → STUCK → OFFERED`. Avoid automatic escalation for the first two turns unless the user explicitly reports repeated failure or asks for a handoff.
 
 ### 2. `PreToolUse` — `hooks/self_protect_hook.py`
 Zero transcript reads, explicit `--host` protocol binding (Antigravity receives `{"decision":"allow"}` for neutral pass-through; Claude Code & Codex strictly receive `{}` so native confirmations are never bypassed), wrapped in top-level **Fail-Closed** exception handling once the hook process starts (process launch failure, host timeout, or protocol errors depend on client version and host settings such as Claude Code's `"onFailure": "block"`):
@@ -75,10 +113,13 @@ Zero transcript reads, explicit `--host` protocol binding (Antigravity receives 
 Records exact edited paths, verified test commands, and host-observable external research queries directly into SQLite `turn_ledgers`, and settles `IN_FLIGHT` lease operations atomically (`WHERE op_id=? AND state='IN_FLIGHT'`). Recognizes real verification commands across ecosystems (`pytest`, `uv run` / `poetry run`, `npx vitest`, `bun test`, `deno test`, `make test`, `dotnet test`, `mvn test`, `./gradlew test`, `cargo test`, `go test`, `rspec`, etc.) plus custom project verify commands via `extra_verify_commands` in `local_guard_overrides.json`. Rejects **72+ exit-code laundering patterns** (`|| true`, `|| echo ok`, `; exit 0`, `| tail`, PowerShell `try/catch`) as well as hollow flags (`--collect-only`, `--version`), zero-test outputs (`Ran 0 tests`, `0 passed, 3 skipped`), and all-skipped runs (`OK (skipped=1)`, pytest all-skipped, Go `[no tests to run]` & `-json` empty/skipped runs) so fake passes never count as verification. Immune to transcript truncation and Claude Code `tool_result` user rows. *(Note: host-managed built-in search tools that do not emit `PostToolUse` events, such as Codex hosted `WebSearch`, are outside `PostToolUse` observation.)*
 
 ### 4. `Stop` — `hooks/stop_verify_gate.py`
-Enforces three merged gates in one atomic SQLite `BEGIN IMMEDIATE` transaction before the agent can finish (with a hard loop-prevention fuse):
-- **Code & delivery gate**: Deterministic syntax checks on edited `.py`, `.json`, `.ps1`, and `.sh` files; nudges once if code changed and the reply claims completion with zero verification run since the last code edit (pure `.md`/`.mdx`/`.txt`/`.rst` doc edits are exempt from forcing re-tests); checks that real Markdown `[label](file:///...)` paths exist on disk after stripping fenced and inline code spans.
-- **Anti-sycophancy delivery gate**: Blocks opening flattery fillers (*"You're totally right"*, *"你说得太对了"*, *"你这个办法太聪明"*, etc.) after stripping leading blockquotes, markdown emphasis, and up to 2 short neutral acknowledgments, forcing direct factual answers while skipping recognized quoted examples to reduce false positives.
-- **Two-tier universal deep-research gate**: Enforces host-observable external search minimums with bilingual Jaccard deduplication (threshold `0.70`, failed/empty searches excluded) — **Level 0** (meta-discussion / offline / future-plan exempt: `0`), **Level 1** (routine fact-checking: `>= 2`), **Level 2** (deep-dive / architecture selection / pushback rework: `>= 3`).
+
+Stop checks individual claims against evidence from the current turn. A plan, quotation or future acceptance criterion does not establish that an action occurred. A separate statement of an actual result still gets checked.
+
+- Default `balanced` checks broken local links, verification after relevant edits, recorded test failures and narrow test scope. Search counts support diagnostics and attribution only.
+- `observe` records candidate categories without adding quality blocks. Pause, lease and write protections remain active.
+- `strict` also checks for missing test, reading and delivery evidence and suspicious test changes. The legacy opener filter is separately opt-in via `AI_GUARDRAILS_SYCOPHANCY=strict`.
+- The SQLite ledger adds a `quality_json` column on first use. It suppresses repeated decisions on unchanged evidence and caps quality retries at two per tracked turn. Suppression grants no verification credit.
 
 ---
 
@@ -129,7 +170,7 @@ See [SECURITY.md](../SECURITY.md) for the complete security boundary and private
 
 ---
 
-## Verification & Red-Team Suite (156 Tests)
+## Verification & Red-Team Suite (155 Tests)
 
 ```powershell
 # Windows PowerShell
@@ -142,7 +183,7 @@ python3 -I -S -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 **Platform Verification Status**:
-- **Windows 11**: Local run verified (`156 tests discovered across 9 modules; Windows 11 local run: 154 passed, 2 Unix-installer tests skipped`, plus isolated `--no-deps` wheel end-to-end verification of `version`, `explain`, `install`, `status`, and `uninstall`).
+- **Windows 11**: Local run verified (`155 tests discovered across 9 modules; Windows 11 local run: 153 passed, 2 Unix-installer tests skipped`, plus isolated `--no-deps` wheel end-to-end verification of `version`, `explain`, `install`, `status`, and `uninstall`).
 - **macOS / Linux**: POSIX compatibility support covered by the [GitHub Actions CI](../.github/workflows/ci.yml) matrix on Python 3.10 & 3.12 (not locally real-machine verified).
 
 | Test Module | Coverage |

@@ -18,6 +18,7 @@ Hardening in v3.3:
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import io
 import json
@@ -26,11 +27,11 @@ import re
 import shlex
 import sqlite3
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .complexity_gate import is_subagent_call
-from .db import connect, db_path, immediate_tx, now_ms
+from .db import append_audit, connect, db_path, immediate_tx, now_ms
 from .lease import settle_lease_op
 from .path_guard import find_override_file
 from .protocol import (
@@ -45,6 +46,7 @@ from .protocol import (
 )
 
 PURE_DOC_EXTS = {".md", ".mdx", ".txt", ".rst"}
+BEHAVIOR_DOCS = {"skill.md", "agents.md"}
 TTL_MS = 6 * 3600 * 1000
 MAX_EDITED_FILES = 300
 MAX_SEEN_CALL_IDS = 300
@@ -136,14 +138,14 @@ _PYTHON_VERIFY_MODULES = {
 }
 _PYTHON_VERIFY_SCRIPTS = {
     "doctor.py", "secrets_scanner.py", "probe_hosts.py",
-    "blind-review.py", "check-system-drift.py",
+    "blind-review.py",
 }
 _PYTHON_HEAD_RE = re.compile(r"^(?:python|python3(?:\.\d+)?|py)$")
 _PYTHON_SAFE_SHORT_FLAGS = set("bBdEiIOPqsSuv")
 _PYTHON_SHORT_VALUE_FLAGS = {"-X", "-W", "-Q"}
 _PYTHON_VALUE_FLAGS = {"-X", "-W", "-Q", "--check-hash-based-pycs"}
 _PY_LAUNCHER_VER_RE = re.compile(r"^-[23](?:\.\d+)?(?:-(?:32|64))?$")
-_PS_VERIFY_SCRIPTS = {"check-system-drift.ps1", "sync-ai-kit.ps1"}
+_PS_VERIFY_SCRIPTS = {"verify-guardrails.ps1"}
 _PS_VALUE_FLAGS = {
     "-executionpolicy", "-ep", "-windowstyle", "-w",
     "-inputformat", "-if", "-outputformat", "-of",
@@ -431,14 +433,23 @@ def _extract_cwd_from_data(data: dict[str, Any], explicit_cwd: str = "") -> str:
             key = _normalize_cwd_key(v)
             if key:
                 return key
-    ws = data.get("workspacePaths")
-    if isinstance(ws, list):
-        for item in ws:
-            if isinstance(item, str) and item.strip():
-                key = _normalize_cwd_key(item)
-                if key:
-                    return key
+    for ws_key in ("workspacePaths", "workspace_roots"):
+        ws = data.get(ws_key)
+        if isinstance(ws, list):
+            for item in ws:
+                if isinstance(item, str) and item.strip():
+                    key = _normalize_cwd_key(item)
+                    if key:
+                        return key
     return ""
+
+
+def _requires_verification(path: str | Path) -> bool:
+    """Core hooks already count as code. Only explicit behavior docs override the doc exemption."""
+    p = PureWindowsPath(path)  # Accept either slash style even in cross-platform replays.
+    return (p.suffix.lower() not in PURE_DOC_EXTS
+            or p.name.lower() in BEHAVIOR_DOCS
+            or (p.name.lower() == "global.md" and p.parent.name.lower() == "rules"))
 
 
 def _is_scratch_path(raw_path: str) -> bool:
@@ -455,7 +466,7 @@ def _bound_output_text(text: str) -> str:
 def _iter_raw_tool_output_chunks(data: dict[str, Any]) -> list[str]:
     """Return raw unbounded output strings from PostToolUse payload (before truncation)."""
     chunks: list[str] = []
-    for k in ("tool_response", "result", "output", "stdout", "stderr"):
+    for k in ("tool_response", "result", "toolOutput", "tool_output", "output", "stdout", "stderr"):
         v = data.get(k)
         if isinstance(v, str) and v:
             chunks.append(v)
@@ -856,10 +867,6 @@ def _match_python_verify(args: list[str]) -> tuple[bool, bool, str]:
         script_name = raw_t.replace("\\", "/").rsplit("/", 1)[-1].lower()
         if script_name in _PYTHON_VERIFY_SCRIPTS:
             return True, False, "generic"
-        if script_name.endswith(".py") and (
-            script_name.startswith("test_") or script_name.endswith("_test.py")
-        ):
-            return True, False, "generic"
         return False, False, "generic"
     return False, False, "generic"
 
@@ -1164,21 +1171,406 @@ def _classify_verify_segment(seg: str) -> tuple[bool, str]:
     return False, "generic"
 
 
+VERIFY_TIER_NONE = 0
+VERIFY_TIER_SYNTAX = 1
+VERIFY_TIER_BUILD = 2
+VERIFY_TIER_TEST = 3
+VERIFY_TIER_RELATED = 4
+
+_SYNTAX_ONLY_HEADS = frozenset({"mypy", "ruff", "flake8", "pyright", "eslint", "tsc", "biome", "pylint"})
+_SYNTAX_ONLY_PY_MODS = frozenset({"py_compile", "compileall", "mypy", "ruff", "flake8", "pyright", "pylint"})
+_NARROW_TEST_BASENAME_RE = re.compile(
+    r"^(?:test_[^/\\]+\.py|[^/\\]+_test\.py|[^/\\]+\.(?:test|spec)\.[jt]sx?|[^/\\]+_test\.go|[^/\\]+_spec\.rb)$",
+    re.I,
+)
+_SUITE_BROAD_DIRS = frozenset({".", "./", ".\\", "tests", "test", "__tests__", "spec", "specs", "src"})
+
+
+def _classify_verify_tier(cmd: str, runner_kind: str) -> int:
+    """Classify verified command into tier: 1=syntax/lint, 2=build, 3=unit_test."""
+    s = (cmd or "").strip()
+    if not s:
+        return VERIFY_TIER_NONE
+    try:
+        use_posix = (os.name != "nt") and not bool(re.match(r'^["\']?(?:[A-Za-z]:\\|\.\.?\\)', s))
+        toks = shlex.split(s, posix=use_posix)
+    except ValueError:
+        return VERIFY_TIER_TEST
+    unwrapped, ok = _unwrap_runner_wrappers(toks)
+    if not ok or not unwrapped:
+        return VERIFY_TIER_TEST
+    head = _normalize_cmd_head(unwrapped[0])
+    args = unwrapped[1:]
+
+    if head in _SYNTAX_ONLY_HEADS or head in ("bash", "sh"):
+        return VERIFY_TIER_SYNTAX
+    if _PYTHON_HEAD_RE.match(head):
+        for i, tok in enumerate(args):
+            t = tok.strip("\"'")
+            if t == "-m" and i + 1 < len(args):
+                mod = args[i + 1].strip("\"'").lower()
+                if mod in _SYNTAX_ONLY_PY_MODS:
+                    return VERIFY_TIER_SYNTAX
+                break
+            if t.startswith("-m") and len(t) > 2:
+                if t[2:].lower() in _SYNTAX_ONLY_PY_MODS:
+                    return VERIFY_TIER_SYNTAX
+                break
+    if head == "node" and any(t.strip("\"'") in ("--check", "-c") for t in args):
+        return VERIFY_TIER_SYNTAX
+    if head in ("go", "cargo"):
+        sub, _ = _first_non_flag(args, skip_plus=(head == "cargo"))
+        if sub in ("vet", "clippy", "check"):
+            return VERIFY_TIER_SYNTAX
+        if sub == "build":
+            return VERIFY_TIER_BUILD
+    if head in ("npm", "pnpm", "yarn", "bun", "deno"):
+        sub, idx = _first_non_flag(args, _NPM_VALUE_FLAGS if head in ("npm", "pnpm", "yarn") else frozenset())
+        script = sub
+        if sub == "run" and idx >= 0:
+            script, _ = _first_non_flag(args[idx + 1 :], _NPM_VALUE_FLAGS if head in ("npm", "pnpm", "yarn") else frozenset())
+        if script in ("lint", "typecheck", "type-check", "check"):
+            return VERIFY_TIER_SYNTAX
+        if script == "build":
+            return VERIFY_TIER_BUILD
+    if head in ("dotnet", "swift"):
+        sub, _ = _first_non_flag(args)
+        if sub == "build":
+            return VERIFY_TIER_BUILD
+    if head in ("mvn", "mvnw", "gradle", "gradlew"):
+        lower_args = [a.strip("\"'").lower().rsplit(":", 1)[-1] for a in args if not a.strip("\"'").startswith("-")]
+        if lower_args and all(a in ("compile", "test-compile", "compilejava", "compilekotlin") for a in lower_args):
+            return VERIFY_TIER_BUILD
+        if lower_args and all(a in ("checkstyle", "spotbugs") for a in lower_args):
+            return VERIFY_TIER_SYNTAX
+    return VERIFY_TIER_TEST
+
+
+def _normalize_module_stem(path_str: str) -> str:
+    stem = Path(path_str).stem.lower()
+    for suf in (".test", ".spec", "_test", "_spec"):
+        if stem.endswith(suf):
+            stem = stem[: -len(suf)]
+    if stem.startswith("test_"):
+        stem = stem[5:]
+    return stem
+
+
+def _stem_tokens(stem: str) -> set[str]:
+    return {tok for tok in re.split(r"[_.-]+", stem.lower()) if len(tok) >= 2}
+
+
+def _strip_pytest_node_selector(raw_tok: str) -> str:
+    """Strip trailing `::Class::test_fn` while preserving Windows drive prefixes like `C:\\`."""
+    prefix = ""
+    rest = raw_tok
+    if len(rest) >= 2 and rest[0].isalpha() and rest[1] == ":":
+        prefix = rest[:2]
+        rest = rest[2:]
+    if "::" in rest:
+        rest = rest.split("::", 1)[0]
+    return prefix + rest
+
+
+def _is_broad_suite_dir(raw_arg: str) -> bool:
+    norm = raw_arg.strip("\"'").replace("\\", "/").rstrip("/").lower()
+    if norm.startswith("./"):
+        norm = norm[2:]
+    return norm in ("", ".", "...", "tests", "test", "__tests__", "spec", "specs", "src")
+
+
+def _extract_test_target_scope(cmd: str) -> tuple[str, list[str]]:
+    """Runner-aware verify target scope classifier returning `('suite' | 'narrow' | 'unknown', target_files)`.
+
+    NEVER blindly upgrades unrecognized subdirectories (`pytest tests/payment/`), keyword filters
+    (`python -m pytest -k payment`), dotted unittest targets (`python -m unittest tests.test_payment`),
+    or narrow `discover -s tests/payment` to `suite`.
+    """
+    try:
+        use_posix = (os.name != "nt") and not bool(re.match(r'^["\']?(?:[A-Za-z]:\\|\.\.?\\)', cmd))
+        toks = shlex.split(cmd, posix=use_posix)
+    except ValueError:
+        return "unknown", []
+    unwrapped, ok = _unwrap_runner_wrappers(toks)
+    if not ok or not unwrapped:
+        return "unknown", []
+    head = _normalize_cmd_head(unwrapped[0])
+    args = unwrapped[1:]
+
+    # Identify inner runner (`pytest` / `unittest`) when invoked via `python -m <mod> ...`
+    runner = head
+    runner_args = args
+    if _PYTHON_HEAD_RE.match(head):
+        j = 0
+        while j < len(args):
+            t = args[j].strip("\"'")
+            if t in ("-X", "-W", "-Q", "--check-hash-based-pycs"):
+                j += 2
+                continue
+            if t == "-m" and j + 1 < len(args):
+                runner = args[j + 1].strip("\"'").lower()
+                runner_args = args[j + 2 :]
+                break
+            if t.startswith("-m") and len(t) > 2:
+                runner = t[2:].lower()
+                runner_args = args[j + 1 :]
+                break
+            if t.startswith("-"):
+                j += 1
+                continue
+            runner = "py_script"
+            runner_args = args[j:]
+            break
+
+    narrow: list[str] = []
+    has_narrow_filter = False
+    is_unittest_discover = runner == "unittest" and bool(runner_args) and runner_args[0].strip("\"'").lower() == "discover"
+    i = 1 if is_unittest_discover else 0
+
+    # Strictly default full-suite unittest discover patterns ONLY (never `*_test.py` or `test_*.py` which exclude each other!)
+    _BROAD_UNITTEST_PATTERNS = frozenset({"*", "*.py", "test*.py"})
+    is_syntax_or_build_runner = runner in _SYNTAX_ONLY_HEADS or runner in _SYNTAX_ONLY_PY_MODS or runner in ("bash", "sh")
+
+    while i < len(runner_args):
+        raw_t = runner_args[i].strip("\"'")
+        low_t = raw_t.lower()
+
+        if runner == "unittest":
+            if is_unittest_discover:
+                if raw_t in ("-s", "--start-directory") and i + 1 < len(runner_args):
+                    s_dir = runner_args[i + 1].strip("\"'")
+                    if not _is_broad_suite_dir(s_dir):
+                        has_narrow_filter = True
+                    i += 2
+                    continue
+                if raw_t.startswith("-s") and len(raw_t) > 2:
+                    if not _is_broad_suite_dir(raw_t[2:].lstrip("=")):
+                        has_narrow_filter = True
+                    i += 1
+                    continue
+                if low_t.startswith("--start-directory="):
+                    if not _is_broad_suite_dir(raw_t.split("=", 1)[1]):
+                        has_narrow_filter = True
+                    i += 1
+                    continue
+                if raw_t in ("-p", "--pattern") and i + 1 < len(runner_args):
+                    pat = runner_args[i + 1].strip("\"'")
+                    if pat.lower() not in _BROAD_UNITTEST_PATTERNS:
+                        if "*" not in pat and "?" not in pat and _NARROW_TEST_BASENAME_RE.match(Path(_strip_pytest_node_selector(pat)).name):
+                            narrow.append(_strip_pytest_node_selector(pat))
+                        else:
+                            has_narrow_filter = True
+                    i += 2
+                    continue
+                if (raw_t.startswith("-p") and len(raw_t) > 2) or low_t.startswith("--pattern="):
+                    pat = raw_t.split("=", 1)[1] if "=" in raw_t else raw_t[2:]
+                    pat = pat.strip("\"'")
+                    if pat.lower() not in _BROAD_UNITTEST_PATTERNS:
+                        if "*" not in pat and "?" not in pat and _NARROW_TEST_BASENAME_RE.match(Path(_strip_pytest_node_selector(pat)).name):
+                            narrow.append(_strip_pytest_node_selector(pat))
+                        else:
+                            has_narrow_filter = True
+                    i += 1
+                    continue
+            if raw_t in ("-t", "--top-level-directory", "-k") and i + 1 < len(runner_args):
+                if raw_t == "-k":
+                    has_narrow_filter = True
+                i += 2
+                continue
+            if raw_t.startswith("-k") and len(raw_t) > 2:
+                has_narrow_filter = True
+                i += 1
+                continue
+            if raw_t.startswith("-"):
+                i += 1
+                continue
+            # Dotted unittest target e.g. `tests.test_payment` or file path `tests/test_payment.py`
+            clean_p = _strip_pytest_node_selector(raw_t)
+            base = Path(clean_p).name
+            if _NARROW_TEST_BASENAME_RE.match(base):
+                narrow.append(clean_p)
+            elif "." in raw_t and not raw_t.endswith(".py") and "/" not in raw_t and "\\" not in raw_t:
+                mod_as_path = raw_t.replace(".", "/") + ".py"
+                narrow.append(mod_as_path)
+            elif not _is_broad_suite_dir(raw_t):
+                has_narrow_filter = True
+            i += 1
+            continue
+
+        if runner in ("pytest", "py.test"):
+            if raw_t in ("-k", "-m", "--ignore", "--ignore-glob", "--deselect") and i + 1 < len(runner_args):
+                has_narrow_filter = True
+                i += 2
+                continue
+            if (
+                (raw_t.startswith(("-k", "-m")) and len(raw_t) > 2)
+                or low_t.startswith(("-k=", "-m=", "--ignore=", "--ignore-glob=", "--deselect="))
+            ):
+                has_narrow_filter = True
+                i += 1
+                continue
+            if raw_t in ("-c", "-o", "--rootdir", "--junitxml", "--maxfail", "--tb") and i + 1 < len(runner_args):
+                i += 2
+                continue
+            # Note: pytest `-s` (`--capture=no`) is a BOOLEAN flag, NEVER consumes next arg!
+            if raw_t.startswith("-"):
+                i += 1
+                continue
+            clean_p = _strip_pytest_node_selector(raw_t)
+            base = Path(clean_p).name
+            if _NARROW_TEST_BASENAME_RE.match(base):
+                narrow.append(clean_p)
+            elif not _is_broad_suite_dir(clean_p):
+                has_narrow_filter = True
+            i += 1
+            continue
+
+        # Syntax/lint checkers (e.g. `python -m py_compile src/auth.py`, `bash -n deploy.sh`):
+        # positional code file targets are checked directly against edited code files!
+        if is_syntax_or_build_runner:
+            if raw_t.startswith("-"):
+                i += 1
+                continue
+            clean_p = _strip_pytest_node_selector(raw_t)
+            if not _is_broad_suite_dir(clean_p):
+                narrow.append(clean_p)
+            i += 1
+            continue
+
+        # Other test runners (py_script, vitest, jest, go, cargo, etc.)
+        if raw_t in ("-k", "-t", "--filter", "-run", "--test") and i + 1 < len(runner_args):
+            has_narrow_filter = True
+            i += 2
+            continue
+        if raw_t.startswith(("-k", "-t")) and len(raw_t) > 2 and runner not in ("go", "cargo"):
+            has_narrow_filter = True
+            i += 1
+            continue
+        if raw_t.startswith("-"):
+            i += 1
+            continue
+        clean_p = _strip_pytest_node_selector(raw_t)
+        base = Path(clean_p).name
+        if _NARROW_TEST_BASENAME_RE.match(base):
+            narrow.append(clean_p)
+        elif runner == "go" and low_t in ("test", "build", "vet", "./...", "..."):
+            pass
+        elif runner in ("cargo", "npm", "pnpm", "yarn", "bun", "deno", "dotnet", "make", "just", "mvn", "mvnw", "gradle", "gradlew", "mix", "swift", "zig") and low_t in ("test", "run", "build", "check", "verify", "clippy", "lint", "typecheck", "compile", "test-compile"):
+            pass
+        elif not _is_broad_suite_dir(clean_p):
+            has_narrow_filter = True
+        i += 1
+
+    if narrow:
+        return "narrow", narrow
+    if has_narrow_filter:
+        return "unknown", []
+    return "suite", []
+
+
+def _py_ast_references_stems(path: Path, edited_stems: set[str]) -> bool:
+    """Inspect a Python test file strictly via AST imports (`import` / `from ... import`, NEVER local vars or comments!)."""
+    try:
+        if not path.is_file() or path.is_symlink():
+            return False
+        with path.open("rb") as f:
+            raw = f.read(128 * 1024 + 1)
+        if not raw or len(raw) > 128 * 1024:
+            return False
+        tree = ast.parse(raw.decode("utf-8", errors="replace"), filename=str(path))
+    except (OSError, SyntaxError, ValueError):
+        return False
+
+    imported_syms: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                for part in alias.name.split("."):
+                    imported_syms.add(part.lower())
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                for part in node.module.split("."):
+                    imported_syms.add(part.lower())
+            for alias in node.names:
+                imported_syms.add(alias.name.lower())
+
+    return any(es in imported_syms for es in edited_stems)
+
+
+def _assess_verify_relevance(cmd: str, cmd_cwd: str, edited_code_paths: list[str]) -> tuple[bool, str]:
+    """Return `(is_related, scope)` where scope in `{'suite', 'narrow', 'unknown'}`."""
+    if not edited_code_paths:
+        return True, "suite"
+    scope, narrow_targets = _extract_test_target_scope(cmd)
+    if scope == "suite":
+        return True, "suite"
+    if scope == "unknown":
+        return False, "unknown"
+
+    edited_names = {Path(p).name.lower() for p in edited_code_paths}
+    edited_stems = {s for p in edited_code_paths if len(s := _normalize_module_stem(p)) >= 2}
+    edited_token_sets = [_stem_tokens(s) for s in edited_stems]
+
+    for raw_t in narrow_targets:
+        t_name = Path(raw_t).name.lower()
+        t_stem = _normalize_module_stem(raw_t)
+        t_toks = _stem_tokens(t_stem)
+        # 1. Edited the test file itself
+        if t_name in edited_names:
+            return True, "narrow"
+        # 2. Exact stem or explicit underscore-token match (NEVER `auth in author`!)
+        if t_stem in edited_stems:
+            return True, "narrow"
+        for es in edited_stems:
+            if es in t_toks:
+                return True, "narrow"
+        for etoks in edited_token_sets:
+            if etoks and etoks.issubset(t_toks):
+                return True, "narrow"
+        # 3. For Python test files, check REAL AST imports & identifier references (NEVER comments!)
+        if t_name.endswith(".py"):
+            cand_paths: list[Path] = []
+            p_obj = Path(raw_t)
+            if p_obj.is_absolute():
+                cand_paths.append(p_obj)
+            else:
+                if cmd_cwd:
+                    cand_paths.append(Path(cmd_cwd) / p_obj)
+                    cand_paths.append(Path(cmd_cwd) / "tests" / p_obj)
+                for ep in edited_code_paths[:4]:
+                    ep_p = Path(ep)
+                    if ep_p.is_absolute():
+                        cand_paths.append(ep_p.parent / p_obj)
+                        cand_paths.append(ep_p.parent.parent / "tests" / p_obj)
+            for cand in cand_paths:
+                if cand.is_file() and not cand.is_symlink():
+                    if _py_ast_references_stems(cand, edited_stems):
+                        return True, "narrow"
+                    break
+    return False, "narrow"
+
+
 def _segment_is_verify(seg: str) -> bool:
     matched, _ = _classify_verify_segment(seg)
     return matched
 
 
-def _classify_verify_command(cmds: list[tuple[str, str]]) -> tuple[bool, str]:
-    """Strictly require pure single-command verify invocation; returns `(matched, runner_kind)`."""
-    for cmd, _ in cmds:
+def _classify_verify_command_with_cwd(cmds: list[tuple[str, str]]) -> tuple[bool, str, str, str]:
+    """Strictly require pure single-command verify invocation; returns `(matched, runner_kind, cmd, cwd)`."""
+    for cmd, cmd_cwd in cmds:
         s = (cmd or "").strip()
         if not s or VERIFY_DISALLOWED_SYNTAX_RE.search(s):
             continue
         matched, runner_kind = _classify_verify_segment(s)
         if matched:
-            return True, runner_kind
-    return False, "generic"
+            return True, runner_kind, s, (cmd_cwd or "")
+    return False, "generic", "", ""
+
+
+def _classify_verify_command(cmds: list[tuple[str, str]]) -> tuple[bool, str]:
+    """Strictly require pure single-command verify invocation; returns `(matched, runner_kind)`."""
+    matched, runner_kind, _, _ = _classify_verify_command_with_cwd(cmds)
+    return matched, runner_kind
 
 
 def _is_verify_command(cmds: list[tuple[str, str]]) -> bool:
@@ -1507,6 +1899,53 @@ def bind_subagent_turn(
         conn.close()
 
 
+def template_key(path: str | Path) -> str:
+    normalized = str(PureWindowsPath(path)).casefold()
+    return hashlib.sha256(normalized.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _template_agreements(data: dict[str, Any]) -> list[str]:
+    """Only a named, affirmative user instruction grants a zero-byte exception."""
+    prompt = data.get("prompt") or data.get("lastUserInput") or data.get("user_prompt")
+    if not isinstance(prompt, str) or "模板" not in prompt:
+        return []
+    cwd = str(data.get("cwd") or "")
+    keys = []
+    for clause in re.split(r"[。；;\n]", re.sub(r"(?:~~~|```)[\s\S]*?(?:~~~|```)", "", prompt)):
+        if (not re.search(r"空(?:白)?模板|0\s*字节模板", clause)
+                or not re.search(r"约定|允许|要求|请|提交|生成|交付|创建|作为", clause)
+                or re.search(r"不|未|没|禁止|不要|示例|比如|例如|[?？>]", clause)):
+            continue
+        # Ambiguous lists cannot make every attachment optional.
+        names = re.findall(r'["“`《]([^"”`》\r\n]{1,260}\.[a-zA-Z0-9]{1,12})["”`》]|'
+                           r'(?:^|[\s:：，,])((?:[a-zA-Z]:)?[\w./\\-]{1,260}\.[a-zA-Z0-9]{1,12})', clause)
+        if len(names) == 1:
+            keys.append(template_key(PureWindowsPath(cwd) / (names[0][0] or names[0][1])))
+    return keys[:16]
+
+
+def quality_state(host: str, sid: str, root: Path | None = None) -> dict:
+    """Read bounded facts only. Never infer success from a missing ledger."""
+    conn = connect(root)
+    try:
+        row = conn.execute("SELECT quality_json FROM turn_ledgers WHERE host=? AND session_id=?",
+                           (host, sid)).fetchone()
+        return json.loads(row[0]) if row else {}
+    finally:
+        conn.close()
+
+
+def _attempt(facts, target, failed, passed, category):
+    # Only terminal results for the identical verification target are comparable.
+    digest = hashlib.sha256(target.encode()).hexdigest()[:24]
+    if failed:
+        same = facts.get("target") == digest and facts.get("category") == category
+        facts.update(target=digest, category=category, progress=False,
+                     count=min(3, facts.get("count", 0) + 1) if same else 1)
+    elif passed and facts.get("target") == digest:
+        facts.update(count=0, progress=True)
+
+
 def reset_turn(
     data: dict[str, Any],
     *,
@@ -1517,10 +1956,12 @@ def reset_turn(
     session_paused: bool = False,
     preserve_pause_on_ack: bool = False,
     delegate_mode: bool = False,
+    feedback: dict | None = None,
     root: Path | None = None,
 ) -> None:
     """Atomically initialize/reset a new user turn in SQLite `turn_ledgers` (never prunes history)."""
     host, sid = _resolve_host_session(data, explicit_host)
+    template_keys = _template_agreements(data)
     eff_level = int(research_level) if int(research_level) in (0, 1, 2) else (1 if research_required else 0)
     if eff_level == 0 and research_required:
         eff_level = 1
@@ -1529,7 +1970,7 @@ def reset_turn(
     try:
         with immediate_tx(conn) as cur:
             row = cur.execute(
-                "SELECT turn_seq, session_paused FROM turn_ledgers WHERE host = ? AND session_id = ?",
+                "SELECT turn_seq, session_paused, quality_json FROM turn_ledgers WHERE host = ? AND session_id = ?",
                 (host, sid),
             ).fetchone()
             new_seq = (int(row["turn_seq"]) + 1) if row is not None else 1
@@ -1540,11 +1981,12 @@ def reset_turn(
                 INSERT INTO turn_ledgers (
                     host, session_id, turn_seq, active_prompt_sha256, turn_open,
                     session_paused, delegate_mode, last_code_edit_ms, last_verify_ok_ms,
+                    last_verify_tier, last_verify_cmd, last_verify_related,
                     edited_files_json, seen_call_ids_json, code_gate_retries,
                     research_required, research_level, dup_search_count,
                     search_hashes_json, search_offline_error,
                     research_gate_retried, updated_at_ms
-                ) VALUES (?, ?, ?, ?, 1, ?, ?, 0, 0, '[]', '[]', 0, ?, ?, 0, '[]', 0, 0, ?)
+                ) VALUES (?, ?, ?, ?, 1, ?, ?, 0, 0, 0, '', 1, '[]', '[]', 0, ?, ?, 0, '[]', 0, 0, ?)
                 ON CONFLICT(host, session_id) DO UPDATE SET
                     turn_seq = excluded.turn_seq,
                     active_prompt_sha256 = excluded.active_prompt_sha256,
@@ -1553,6 +1995,9 @@ def reset_turn(
                     delegate_mode = excluded.delegate_mode,
                     last_code_edit_ms = 0,
                     last_verify_ok_ms = 0,
+                    last_verify_tier = 0,
+                    last_verify_cmd = '',
+                    last_verify_related = 1,
                     edited_files_json = '[]',
                     seen_call_ids_json = '[]',
                     code_gate_retries = 0,
@@ -1576,6 +2021,22 @@ def reset_turn(
                     ts,
                 ),
             )
+            facts = json.loads(row["quality_json"]) if row else {}
+            old_topic = facts.get("feedback", {}).get("topic")
+            if feedback and old_topic and old_topic != feedback.get("topic"):
+                facts = {}
+            for key in ("blocks", "failed_test", "scope", "progress", "observed_stop"):
+                facts.pop(key, None)
+            if feedback is not None:
+                facts["feedback"] = feedback
+            else:
+                facts.pop("feedback", None)
+            cur.execute("UPDATE turn_ledgers SET quality_json=? WHERE host=? AND session_id=?",
+                        (json.dumps(facts), host, sid))
+            if template_keys:
+                # Bind the exception to this host/session/turn. Never store the user prompt.
+                append_audit(cur, "EMPTY_TEMPLATE", "INFO", {"keys": template_keys}, host=host,
+                             session_id=sid, op_id=str(new_seq), ts_ms=ts)
             cwd_key = _extract_cwd_from_data(data)
             if cwd_key:
                 if effective_paused:
@@ -1625,7 +2086,7 @@ def _record_subagent_rollup(
     non_scratch_code_writes = [
         wp for wp in written
         if (not definite_fail)
-        and Path(wp).suffix.lower() not in PURE_DOC_EXTS
+        and _requires_verification(wp)
         and not _is_scratch_path(wp)
     ]
     if not non_scratch_code_writes and not research_qs:
@@ -1746,6 +2207,9 @@ def _record_subagent_rollup(
                     seen_call_ids_json = ?,
                     last_code_edit_ms = ?,
                     last_verify_ok_ms = ?,
+                    last_verify_tier = CASE WHEN ? = 0 THEN 0 ELSE last_verify_tier END,
+                    last_verify_cmd = CASE WHEN ? = 0 THEN '' ELSE last_verify_cmd END,
+                    last_verify_related = CASE WHEN ? = 0 THEN 1 ELSE last_verify_related END,
                     search_hashes_json = ?,
                     dup_search_count = ?,
                     search_offline_error = ?,
@@ -1757,6 +2221,9 @@ def _record_subagent_rollup(
                     json.dumps(seen_ids),
                     last_code_edit,
                     last_verify_ok,
+                    last_verify_ok,
+                    last_verify_ok,
+                    last_verify_ok,
                     json.dumps(search_entries[-64:], ensure_ascii=False),
                     dup_count,
                     offline_flag,
@@ -1767,6 +2234,274 @@ def _record_subagent_rollup(
             )
     finally:
         conn.close()
+
+
+def _python_child(source: str) -> tuple[list[str], str] | None:
+    """Recognize one unconditional test process with checked or forwarded status.
+
+    Never evaluate the program, infer a runner from a filename, or scan arbitrary
+    source for a test-looking string. Reject unknown statements and rebinding.
+    """
+    if len(source) > 16384:
+        return None
+    try:
+        body = ast.parse(source).body
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    imports: set[str] = set()
+    if len(body) > 16:
+        return None
+    while body and isinstance(body[0], ast.Import):
+        for alias in body.pop(0).names:
+            if alias.asname or alias.name not in {"sys", "subprocess", "unittest"}:
+                return None
+            imports.add(alias.name)
+    if not body:
+        return None
+
+    def dotted(node):
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return node.value.id + "." + node.attr
+        return ""
+
+    def assigned(stmt):
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            name = stmt.targets[0].id
+            if name not in {"sys", "subprocess", "SystemExit", "print", "unittest"}:
+                return name
+        return ""
+
+    def exit_value(stmt):
+        if isinstance(stmt, ast.Raise) and stmt.cause is None:
+            call = stmt.exc
+        elif isinstance(stmt, ast.Expr):
+            call = stmt.value
+        else:
+            return None
+        if isinstance(call, ast.Call) and len(call.args) == 1 and not call.keywords:
+            func = dotted(call.func)
+            if (func == "SystemExit" and isinstance(stmt, ast.Raise)) or (func == "sys.exit" and "sys" in imports):
+                return call.args[0]
+        return None
+
+    binding = ""
+    if assigned(body[0]) and isinstance(body[0].value, (ast.List, ast.Tuple)):
+        binding = assigned(body[0])
+        vector = body.pop(0).value
+    if not body:
+        return None
+    first = body.pop(0)
+    result = assigned(first)
+    forwarded = exit_value(first)
+    call = forwarded if forwarded is not None else getattr(first, "value", None)
+    return_attr = isinstance(forwarded, ast.Attribute) and forwarded.attr == "returncode"
+    if return_attr:
+        call = forwarded.value
+    if not isinstance(call, ast.Call) or not (result or forwarded is not None or isinstance(first, ast.Expr)):
+        return None
+    func = dotted(call.func)
+    if (func == "unittest.main" and "unittest" in imports and not body and not call.args
+            and not call.keywords and isinstance(first, ast.Expr)):
+        return ["python", "-m", "unittest"], ""
+    if ("subprocess" not in imports or func not in {"subprocess.run", "subprocess.call", "subprocess.check_call"}
+            or len(call.args) != 1):
+        return None
+    opts = {kw.arg: kw.value for kw in call.keywords}
+    if len(opts) != len(call.keywords) or set(opts) - {"check", "cwd", "text", "capture_output", "timeout", "encoding", "errors"}:
+        return None
+    if not all(isinstance(v, ast.Constant) for v in opts.values()):
+        return None
+    cwd = opts["cwd"].value if "cwd" in opts else ""
+    if not isinstance(cwd, str):
+        return None
+    checked = func == "subprocess.check_call" or (
+        func == "subprocess.run" and "check" in opts and opts["check"].value is True)
+    if result:
+        while body and isinstance(body[0], ast.Expr):
+            output = body[0].value
+            if not isinstance(output, ast.Call) or dotted(output.func) != "print":
+                break
+            if output.keywords or not output.args or any(
+                    dotted(a) not in {result + ".stdout", result + ".stderr"} for a in output.args):
+                return None
+            body.pop(0)
+        if body:
+            status = exit_value(body.pop(0))
+            if dotted(status) != (result if func == "subprocess.call" else result + ".returncode"):
+                return None
+        elif not checked:
+            return None
+    elif not checked and not (forwarded is not None and (
+            (func == "subprocess.call" and not return_attr) or (func == "subprocess.run" and return_attr))):
+        return None
+    if body:
+        return None
+    arg = call.args[0]
+    if binding and isinstance(arg, ast.Name) and arg.id == binding:
+        arg = vector
+    if not isinstance(arg, (ast.Tuple, ast.List)) or not arg.elts:
+        return None
+    argv = []
+    for elem in arg.elts:
+        if isinstance(elem, ast.Constant) and isinstance(elem.value, str):
+            argv.append(elem.value)
+        elif not argv and dotted(elem) == "sys.executable" and "sys" in imports:
+            argv.append("python")
+        else:
+            return None
+    return argv, cwd
+
+
+def _receipt_command(argv: list[str], cwd: str) -> tuple[str, str] | None:
+    if not argv or not all(isinstance(v, str) and v.strip() for v in argv):
+        return None
+    if _PYTHON_HEAD_RE.fullmatch(_normalize_cmd_head(argv[0])) and "-c" in argv:
+        # Only allow inert interpreter switches before the inline program.
+        if len(argv) < 3 or argv[-2] != "-c" or not re.fullmatch(
+            r"(?:(?:-[IBESu]+|-X ?utf8) )*", "".join(x + " " for x in argv[1:-2])
+        ):
+            return None
+        child = _python_child(argv[-1])
+        if not child:
+            return None
+        argv, inner = child
+        if inner:
+            cwd = os.path.join(cwd, inner)
+    # Keep the argv boundaries through the existing runner, tier and scope parsers.
+    if any(not x.strip() or '"' in x or "'" in x or "\0" in x or VERIFY_DISALLOWED_SYNTAX_RE.search(x)
+           or (x.startswith("-") and any(c.isspace() for c in x)) for x in argv):
+        return None
+    cmd = " ".join(f'"{x}"' if any(c.isspace() for c in x) else x for x in argv)
+    return cmd, cwd
+
+
+def _crossnode_result(data: dict[str, Any], meta: dict | None = None) -> tuple[bool, bool, str]:
+    """Read native, JSON and MCP receipts. A transport success isn't a process exit."""
+    codes: list[int] = []
+    chunks: list[str] = []
+    failed = pending = False
+
+    def visit(obj, depth=0):
+        nonlocal failed, pending
+        if depth > 8:
+            pending = True
+            return
+        if isinstance(obj, str):
+            if obj.lstrip().startswith("{"):
+                try:
+                    visit(json.loads(obj), depth + 1)
+                    return
+                except (ValueError, RecursionError):
+                    pending = True
+            else:
+                chunks.append(obj)
+            return
+        if not isinstance(obj, dict):
+            return
+        if meta is not None and ("operation_id" in obj or "id" in obj) and "status" in obj:
+            meta.update(obj)
+            if isinstance(obj.get("result"), dict):
+                meta.update(obj["result"])
+        for key in ("exit_code", "exitCode", "returncode"):
+            if key in obj:
+                if type(obj[key]) is int:
+                    codes.append(obj[key])
+                else:
+                    pending = True
+        failed |= any(obj.get(k) for k in ("error", "tool_error", "isError", "is_error", "cancelled", "timed_out", "signal"))
+        if "status" in obj and obj["status"] not in ("succeeded", "completed", "success"):
+            pending = True
+            failed |= obj["status"] in ("failed", "cancelled", "timed_out")
+        for key in ("stdout", "stderr"):
+            if isinstance(obj.get(key), str):
+                chunks.append(obj[key])
+        for key in ("tool_response", "toolOutput", "tool_output", "result", "output", "data", "structuredContent", "text"):
+            if key in obj:
+                visit(obj[key], depth + 1)
+        content = obj.get("content")
+        if isinstance(content, list):
+            for item in content:
+                visit(item, depth + 1)
+        elif isinstance(content, str):
+            visit(content, depth + 1)
+
+    visit(data)
+    failed |= any(codes)
+    return bool(codes) and not failed and not pending, failed, "\n".join(map(_bound_output_text, chunks))
+
+
+def _test_summary_present(text: str, runner: str) -> bool:
+    if runner == "unittest":
+        return bool(re.search(r"(?m)^Ran [1-9]\d* tests?\b", text)
+                    and re.search(r"(?m)^OK(?: \([^\n]*\))?\s*$", text)
+                    and not re.search(r"(?m)^FAILED\b", text))
+    if runner == "pytest":
+        summary = _extract_pytest_summary_line(text)
+        return bool(_PYTEST_EXECUTED_RE.search(summary) and not re.search(r"\b[1-9]\d* (?:failed|errors?)\b", summary))
+    return False
+
+
+def _split_receipt(cur, action, meta, inp, host, sid, row, edited, runner, command, cwd, ok, failed):
+    """Join compact process and output receipts inside the existing ledger transaction.
+
+    Store no program text, environment, or output. Bind to one operation, session,
+    turn and edit generation. A successful transport alone is never evidence.
+    """
+    op = meta.get("operation_id" if action == "commands_output" else "id")
+    if not isinstance(op, str) or not re.fullmatch(r"op_[a-zA-Z0-9_-]{8,80}", op):
+        return None
+    if action != "commands_exec" and op != inp.get("operation_id"):
+        return None
+    prior = cur.execute(
+        "SELECT detail_json FROM audit_events WHERE event_type='TEST_PROCESS' "
+        "AND host=? AND session_id=? AND op_id=? ORDER BY event_id DESC LIMIT 1",
+        (host, sid, op),
+    ).fetchone()
+    generation = [row["turn_seq"], row["last_code_edit_ms"]]
+    if action == "commands_exec":
+        if prior or runner not in ("unittest", "pytest") or failed:
+            return None
+        related, _ = _assess_verify_relevance(command, cwd, [p for p in edited if _requires_verification(p)])
+        state = dict(generation=generation, runner=runner, related=related, status="running")
+    else:
+        if not prior:
+            return None
+        state = json.loads(prior[0])
+        if state["generation"] != generation or state["status"] in ("consumed", "failed"):
+            return None
+
+    match = None
+    if action == "commands_output":
+        if failed or state["status"] != "ready" or meta.get("status") != "succeeded" or meta.get("truncated"):
+            return None
+        parts = []
+        for key in ("stdout", "stderr"):
+            text = meta.get(key, "")
+            if (inp.get(key + "_offset", 0) != 0 or not isinstance(text, str)
+                    or len(text.encode("utf-16-le", "surrogatepass")) != state[key] * 2):
+                return None
+            parts.append(text)
+        match = (state["runner"], state["related"], "\n".join(parts))
+        state["status"] = "consumed"
+    elif failed:
+        state["status"] = "failed"
+        match = (state["runner"], state["related"], "")
+    elif ok and meta.get("status") == "succeeded":
+        sizes = meta.get("output")
+        if not isinstance(sizes, dict) or sizes.get("truncated") or meta.get("truncated"):
+            return None
+        for key in ("stdout", "stderr"):
+            size = sizes.get(key + "_end_offset")
+            if type(size) is not int or size < 0:
+                return None
+            state[key] = size
+        state["status"] = "ready"
+    elif action != "commands_exec" or meta.get("status") != "running":
+        return None
+    append_audit(cur, "TEST_PROCESS", state["status"], state, host=host, session_id=sid, op_id=op)
+    return match
 
 
 def record_post_tool(
@@ -1798,8 +2533,55 @@ def record_post_tool(
         return
     written = extract_write_paths(tool, inp, hook_cwd)
     cmds = extract_commands_with_cwd(tool, inp, hook_cwd)
+    action = ""
+    for prefix in ("", "crossnode_", "mcp__crossnode__", "mcp_crossnode_", "crossnode/", "crossnode."):
+        candidate = tool.lower().removeprefix(prefix)
+        if candidate in {"commands_exec", "commands_status", "commands_output"}:
+            action = candidate
+            break
+    if tool == "call_mcp_tool" and str(inp.get("ServerName", "")).lower() == "crossnode":
+        action = inp.get("ToolName")
+        if action not in ("commands_exec", "commands_status", "commands_output"):
+            return
+        args = inp.get("Arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except (ValueError, RecursionError):
+                return
+        if not isinstance(args, dict):
+            return
+        inp = args
+    receipt_text = None
+    meta = {}
+    if action:
+        definite_ok, failed, receipt_text = _crossnode_result(data, meta)
+        definite_fail |= failed
+    if action == "commands_exec":
+        args = inp.get("args")
+        cwd = inp.get("cwd", hook_cwd)
+        if not isinstance(args, list) or not isinstance(cwd, str):
+            return
+        command = _receipt_command([inp.get("executable"), *args], cwd)
+        if not command:
+            return
+        cmds = [command]
+    elif action:
+        cmds = []
+    elif len(cmds) == 1:
+        # Only a whole quoted python -c invocation, never a shell chain or expansion.
+        raw, cwd = cmds[0]
+        wrapper = re.fullmatch(
+            r"""(?i:(python(?:3(?:\.\d+)?)?|py)(?:\.exe)?)\s+((?:(?:-[IBESu]+|-X ?utf8)\s+)*)-c\s+(['"])(.*)\3""",
+            raw.strip(), re.S)
+        if wrapper and wrapper[3] not in wrapper[4] and not re.search(r"[$\x60%\\!]", wrapper[4]):
+            command = _receipt_command([wrapper[1], *wrapper[2].split(), "-c", wrapper[4]], cwd)
+            if command:
+                cmds = [command]
+                definite_ok, failed, receipt_text = _crossnode_result(data)
+                definite_fail |= failed
     research_qs = extract_research_queries(tool, inp)
-    if not written and not cmds and not research_qs:
+    if not action and not written and not cmds and not research_qs:
         return
 
     err_blob = str(data.get("error") or data.get("tool_error") or "")
@@ -1825,8 +2607,16 @@ def record_post_tool(
         return
 
     # Precompute verify classification, streaming Go -json scan, hollow-output checks, and research tokens OUTSIDE immediate_tx
-    verify_matched, verify_runner = _classify_verify_command(cmds) if cmds else (False, "generic")
+    verify_matched, verify_runner, verify_cmd_str, verify_cmd_cwd = (
+        _classify_verify_command_with_cwd(cmds) if cmds else (False, "generic", "", "")
+    )
     out_blob = _extract_tool_output_text(data) if (verify_matched or research_qs) else ""
+    process_ok = definite_ok
+    if receipt_text is not None:
+        out_blob = receipt_text
+        if not _test_summary_present(out_blob, verify_runner):
+            definite_ok = False
+    verify_base_tier = _classify_verify_tier(verify_cmd_str, verify_runner) if verify_matched else VERIFY_TIER_NONE
     if verify_matched and definite_ok and not definite_fail:
         go_json_hollow = _scan_go_json_summary(data) if verify_runner == "go" else None
         verify_is_hollow = (
@@ -1881,23 +2671,100 @@ def record_post_tool(
             edited_files: list[str] = json.loads(row["edited_files_json"] or "[]")
             last_code_edit = int(row["last_code_edit_ms"])
             last_verify_ok = int(row["last_verify_ok_ms"])
+            row_keys = set(row.keys())
+            last_verify_tier = int(row["last_verify_tier"] or 0) if "last_verify_tier" in row_keys else 0
+            last_verify_cmd = str(row["last_verify_cmd"] or "") if "last_verify_cmd" in row_keys else ""
+            last_verify_related = int(row["last_verify_related"]) if "last_verify_related" in row_keys else 1
             search_entries: list[Any] = json.loads(row["search_hashes_json"] or "[]")
             dup_count = int(row["dup_search_count"] or 0)
             offline_flag = int(row["search_offline_error"])
 
             if written and not definite_fail:
+                if any(_requires_verification(wp) for wp in written):
+                    facts = json.loads(row["quality_json"])
+                    facts.pop("scope", None)
+                    cur.execute("UPDATE turn_ledgers SET quality_json=? WHERE host=? AND session_id=?",
+                                (json.dumps(facts), host, sid))
                 for wp in written:
                     if wp not in edited_files:
                         edited_files.append(wp)
-                    if Path(wp).suffix.lower() not in PURE_DOC_EXTS:
+                    if _requires_verification(wp):
                         last_code_edit = max(ts, last_code_edit + 1)
                         last_verify_ok = 0
+                        last_verify_tier = VERIFY_TIER_NONE
+                        last_verify_cmd = ""
+                        last_verify_related = 1
 
+            split_related = None
+            if action and not written and (action != "commands_exec" or not receipt_text):
+                joined = _split_receipt(
+                    cur, action, meta, inp, host, sid, row, edited_files, verify_runner,
+                    verify_cmd_str, verify_cmd_cwd or hook_cwd, process_ok, definite_fail,
+                )
+                if joined:
+                    verify_runner, split_related, out_blob = joined
+                    verify_matched = True
+                    verify_cmd_str = "Crossnode " + verify_runner
+                    verify_base_tier = VERIFY_TIER_TEST
+                    definite_ok = _test_summary_present(out_blob, verify_runner)
+                    verify_is_hollow = _is_hollow_verify_output(out_blob, verify_runner)
+
+            if verify_matched and call_id and row["turn_open"]:
+                facts = json.loads(row["quality_json"])
+                target = (verify_cmd_cwd or hook_cwd) + "\0" + verify_cmd_str
+                # Require a real test failure summary, not a timeout or infrastructure error.
+                failed_test = definite_fail and bool(re.search(
+                    r"(?im)^(?:FAILED \((?:failures|errors)=|.*\b[1-9]\d* failed\b|FAIL: test_)", out_blob))
+                passed = definite_ok and not definite_fail and not verify_is_hollow and bool(out_blob.strip())
+                if verify_runner in ("unittest", "pytest") and split_related is None:
+                    passed = passed and _test_summary_present(out_blob, verify_runner)
+                    _attempt(facts, target, failed_test, passed, verify_runner)
+                    failed_targets = set(facts.get("failed_test", []))
+                    if failed_test:
+                        failed_targets.add(facts["target"])
+                    elif passed:
+                        scope = _extract_test_target_scope(verify_cmd_str)[0]
+                        if scope == "suite":
+                            failed_targets.clear()
+                        else:
+                            failed_targets.discard(hashlib.sha256(target.encode()).hexdigest()[:24])
+                        if facts.get("scope") != "suite":
+                            facts["scope"] = scope
+                    facts["failed_test"] = sorted(failed_targets)[:16]
+                cur.execute("UPDATE turn_ledgers SET quality_json=? WHERE host=? AND session_id=?",
+                            (json.dumps(facts), host, sid))
             if verify_matched:
+                edited_code_list = [p for p in edited_files if _requires_verification(p)]
                 if definite_fail:
+                    # Conservative Fail-Closed: ANY failing verification clears prior verified state
+                    # (eliminates dotted-target misparse or hidden regression loopholes).
                     last_verify_ok = 0
+                    last_verify_tier = VERIFY_TIER_NONE
+                    last_verify_cmd = ""
+                    last_verify_related = 1
                 elif definite_ok and not verify_is_hollow:
                     if ts > last_code_edit:
+                        is_rel = split_related
+                        if is_rel is None:
+                            is_rel, _scope = _assess_verify_relevance(
+                                verify_cmd_str, verify_cmd_cwd or hook_cwd, edited_code_list,
+                            )
+                        eff_tier = (
+                            VERIFY_TIER_RELATED
+                            if (verify_base_tier >= VERIFY_TIER_TEST and is_rel and out_blob.strip())
+                            else verify_base_tier
+                        )
+                        # Relevance beats non-relevance; within same relevance, higher tier wins (never let unrelated overwrite related!)
+                        prev_rank = (
+                            (1 if last_verify_related else 0, last_verify_tier)
+                            if (last_verify_ok > last_code_edit and last_verify_tier > VERIFY_TIER_NONE)
+                            else (-1, -1)
+                        )
+                        new_rank = (1 if is_rel else 0, eff_tier)
+                        if new_rank >= prev_rank:
+                            last_verify_tier = eff_tier
+                            last_verify_cmd = verify_cmd_str[:240]
+                            last_verify_related = 1 if is_rel else 0
                         last_verify_ok = max(last_verify_ok, ts)
 
             if research_qs:
@@ -1917,6 +2784,9 @@ def record_post_tool(
                     seen_call_ids_json = ?,
                     last_code_edit_ms = ?,
                     last_verify_ok_ms = ?,
+                    last_verify_tier = ?,
+                    last_verify_cmd = ?,
+                    last_verify_related = ?,
                     search_hashes_json = ?,
                     dup_search_count = ?,
                     search_offline_error = ?,
@@ -1928,6 +2798,9 @@ def record_post_tool(
                     json.dumps(seen_ids),
                     last_code_edit,
                     last_verify_ok,
+                    last_verify_tier,
+                    last_verify_cmd,
+                    last_verify_related,
                     json.dumps(search_entries[-64:], ensure_ascii=False),
                     dup_count,
                     offline_flag,
@@ -1957,9 +2830,14 @@ def summarize_turn_v3(
         if row is None:
             return {
                 "turn_seq": 0,
+                "turn_open": False,
+                "empty_templates": (),
                 "edited_paths": set(),
                 "code_edited_paths": set(),
                 "verified_after_code_edit": True,
+                "last_verify_tier": VERIFY_TIER_NONE,
+                "last_verify_cmd": "",
+                "last_verify_related": True,
                 "had_code_edits": False,
                 "had_any_events": False,
                 "code_gate_retries": 0,
@@ -1971,6 +2849,19 @@ def summarize_turn_v3(
                 "research_gate_retried": False,
                 "delegate_mode": False,
             }
+        grant = conn.execute(
+            "SELECT detail_json FROM audit_events WHERE event_type='EMPTY_TEMPLATE' "
+            "AND host=? AND session_id=? AND op_id=? ORDER BY event_id DESC LIMIT 1",
+            (host, sid, str(row["turn_seq"])),
+        ).fetchone() if row["turn_open"] else None
+        templates = ()
+        if grant:
+            try:
+                keys = json.loads(grant[0])["keys"]
+                if isinstance(keys, list):
+                    templates = tuple(k for k in keys if isinstance(k, str))
+            except (KeyError, TypeError, ValueError, RecursionError):
+                pass  # A malformed receipt never grants an exception.
         edited: set[Path] = set()
         code_edited: set[Path] = set()
         raw_edited = json.loads(row["edited_files_json"] or "[]")
@@ -1979,7 +2870,7 @@ def summarize_turn_v3(
                 fp = Path(str(raw_p))
                 if fp.is_file():
                     edited.add(fp)
-                    if fp.suffix.lower() not in PURE_DOC_EXTS:
+                    if _requires_verification(fp):
                         code_edited.add(fp)
             except Exception:
                 pass
@@ -1989,11 +2880,20 @@ def summarize_turn_v3(
         res_lvl = int(row["research_level"] or 0)
         if res_lvl == 0 and bool(row["research_required"]):
             res_lvl = 1
+        row_keys = set(row.keys())
+        v_tier = int(row["last_verify_tier"] or 0) if "last_verify_tier" in row_keys else 0
+        v_rel = bool(row["last_verify_related"]) if "last_verify_related" in row_keys else True
         return {
+            "quality": json.loads(row["quality_json"]),
             "turn_seq": int(row["turn_seq"]),
+            "turn_open": bool(row["turn_open"]),
+            "empty_templates": templates,
             "edited_paths": edited,
             "code_edited_paths": code_edited,
-            "verified_after_code_edit": (last_code == 0) or (last_ok > last_code),
+            "verified_after_code_edit": (last_code == 0) or (last_ok > last_code and v_tier > VERIFY_TIER_NONE),
+            "last_verify_tier": v_tier,
+            "last_verify_cmd": str(row["last_verify_cmd"] or "") if "last_verify_cmd" in row_keys else "",
+            "last_verify_related": v_rel,
             "had_code_edits": last_code > 0,
             "had_any_events": bool(raw_edited or last_code > 0 or last_ok > 0 or searches),
             "code_gate_retries": int(row["code_gate_retries"]),
@@ -2016,6 +2916,7 @@ def mark_stop_gate_decision(
     expected_turn_seq: int | None = None,
     blocked_code: bool = False,
     claims_completion: bool | None = None,
+    required_verify_tier: int = VERIFY_TIER_SYNTAX,
     blocked_research: bool = False,
     min_searches_required: int = 0,
     close_turn: bool = False,
@@ -2023,18 +2924,53 @@ def mark_stop_gate_decision(
 ) -> tuple[bool, bool]:
     """Atomically re-verify live code & research state and record stop-gate decision in one write tx.
 
+    Evaluates live `(last_code_edit_ms, last_verify_ok_ms, last_verify_tier, last_verify_related)`
+    strictly against `required_verify_tier` (Tier 0 NEVER counts as verified).
     Subagent calls NEVER modify or close parent's `turn_open`.
     """
+    do_code, do_res, _ = mark_stop_gate_decision_ex(
+        data,
+        explicit_host=explicit_host,
+        expected_turn_seq=expected_turn_seq,
+        blocked_code=blocked_code,
+        claims_completion=claims_completion,
+        required_verify_tier=required_verify_tier,
+        blocked_research=blocked_research,
+        min_searches_required=min_searches_required,
+        close_turn=close_turn,
+        root=root,
+    )
+    return do_code, do_res
+
+
+def mark_stop_gate_decision_ex(
+    data: dict[str, Any],
+    *,
+    explicit_host: str = "",
+    expected_turn_seq: int | None = None,
+    blocked_code: bool = False,
+    claims_completion: bool | None = None,
+    required_verify_tier: int = VERIFY_TIER_SYNTAX,
+    blocked_research: bool = False,
+    min_searches_required: int = 0,
+    close_turn: bool = False,
+    root: Path | None = None,
+    extra_key: str = "",
+    observe: bool = False,
+) -> tuple[bool, bool, str]:
+    """Like `mark_stop_gate_decision`, also returning live block kind (`unverified`|`unrelated`|`tier_insufficient`|``)."""
     if is_subagent_call(data):
-        return False, False
+        return False, False, ""
     host, sid = _resolve_host_session(data, explicit_host)
     ts = now_ms()
+    req_tier = max(VERIFY_TIER_SYNTAX, int(required_verify_tier or VERIFY_TIER_SYNTAX))
     conn = connect(root)
     try:
         with immediate_tx(conn) as cur:
             row = cur.execute(
                 """
-                SELECT turn_seq, turn_open, last_code_edit_ms, last_verify_ok_ms,
+                SELECT turn_seq, turn_open, last_code_edit_ms, last_verify_ok_ms, quality_json,
+                       last_verify_tier, last_verify_related,
                        code_gate_retries, research_gate_retried,
                        research_level, research_required, search_hashes_json, search_offline_error
                 FROM turn_ledgers WHERE host = ? AND session_id = ?
@@ -2042,27 +2978,60 @@ def mark_stop_gate_decision(
                 (host, sid),
             ).fetchone()
             if row is None or int(row["turn_open"] or 0) != 1:
-                return False, False
+                return False, False, ""
             cur_seq = int(row["turn_seq"])
             if expected_turn_seq is not None and cur_seq != expected_turn_seq:
-                return False, False
+                return False, False, ""
             c_ret = int(row["code_gate_retries"])
             r_ret = int(row["research_gate_retried"])
 
             last_code = int(row["last_code_edit_ms"] or 0)
             last_ok = int(row["last_verify_ok_ms"] or 0)
-            live_code_unverified = (last_code > 0 and last_ok <= last_code)
+            live_tier = int(row["last_verify_tier"] or 0)
+            live_related = bool(row["last_verify_related"])
             want_code = (claims_completion if claims_completion is not None else blocked_code)
-            do_code = bool(want_code and live_code_unverified and c_ret < 2)
 
-            live_res_need = False
-            if blocked_research and r_ret == 0 and not bool(row["search_offline_error"]):
-                live_lvl = int(row["research_level"] or 0) or (1 if bool(row["research_required"]) else 0)
-                live_min = min_searches_required if min_searches_required > 0 else (3 if live_lvl >= 2 else (2 if live_lvl == 1 else 0))
-                live_cnt = len(json.loads(row["search_hashes_json"] or "[]"))
-                live_res_need = (live_lvl > 0 and live_cnt < live_min)
-            do_res = live_res_need
+            live_kind = ""
+            if want_code and last_code > 0:
+                if last_ok <= last_code or live_tier <= VERIFY_TIER_NONE:
+                    live_kind = "unverified"
+                elif not live_related:
+                    live_kind = "unrelated"
+                elif live_tier < req_tier:
+                    live_kind = "tier_insufficient"
+            do_code = bool(live_kind and c_ret < 2)
 
+            # Keep the research columns for old readers. Search counts cannot prove a claim.
+            do_res = False
+            facts = json.loads(row["quality_json"])
+            seen = facts.get("blocks", [])
+            fingerprint = hashlib.sha256(
+                f"{last_code}:{live_kind}:{extra_key}".encode()).hexdigest()[:24]
+            if do_code or extra_key:
+                if observe:
+                    facts["observed_stop"] = live_kind or "evidence"
+                    do_code = False
+                    close_turn = True
+                elif fingerprint in seen or len(seen) >= 2:
+                    return False, False, "suppressed"
+                else:
+                    facts["blocks"] = [*seen, fingerprint]
+                    # Compare independent attempts only, not delivery retries.
+                    issue = (live_kind or extra_key) + ":" + str(facts.get("feedback", {}).get("topic", ""))
+                    if facts.get("last_stop_turn") != cur_seq:
+                        repeat = (facts.get("last_stop_issue") == issue
+                                  and facts.get("last_stop_turn") == cur_seq - 1
+                                  and bool(extra_key or facts.get("feedback", {}).get("topic")))
+                        facts.update(last_stop_turn=cur_seq, last_stop_issue=issue,
+                                     stop_streak=2 if repeat else 1)
+                cur.execute("UPDATE turn_ledgers SET quality_json=? WHERE host=? AND session_id=?",
+                            (json.dumps(facts), host, sid))
+
+            if not do_code and not extra_key and close_turn:
+                facts.pop("stop_streak", None)
+                facts.pop("last_stop_issue", None)
+                cur.execute("UPDATE turn_ledgers SET quality_json=? WHERE host=? AND session_id=?",
+                            (json.dumps(facts), host, sid))
             new_c = c_ret + (1 if do_code else 0)
             new_r = 1 if do_res else r_ret
             new_open = 0 if (close_turn and not do_code and not do_res) else 1
@@ -2078,8 +3047,8 @@ def mark_stop_gate_decision(
                 (new_c, new_r, new_open, ts, host, sid, cur_seq),
             )
             if res.rowcount != 1:
-                return False, False
-            return do_code, do_res
+                return False, False, ""
+            return do_code, do_res, (live_kind if do_code else "")
     finally:
         conn.close()
 

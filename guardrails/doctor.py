@@ -1,36 +1,17 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""guardrails.doctor - Behavioral & structural health checker for Agent Guardrails Kit v3.
-
-Eliminates false-green string checks by verifying:
-  1. Core rule clauses across Antigravity / Codex / Claude / Kit template.
-  2. SHA256 parity across Kit source and ALL live deployed copies (3 hosts + guardrails/).
-  3. Structured JSON wiring across ALL 3 hosts (including `-I` isolated mode,
-     PostToolUse ledger, Claude matcher coverage, Codex full wiring, zero legacy shims).
-  4. Shareable ZIP completeness (LICENSE + PNGs + SHA256 parity) & chezmoi conflict check.
-  5. v3 runtime state integrity (SQLite guardrails.db 5 tables & probe_profile.json freshness).
-  6. LIVE subprocess red-team smoke tests (v2 + v3) feeding real benign & malicious payloads
-     into the actually installed hooks under `python -I -X utf8`.
-"""
+"""Check local Rottie deployments. A static wiring check cannot prove host adoption."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
-import re
-import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 from pathlib import Path
 from typing import Any
-
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def sha256_file(path: Path) -> str:
@@ -43,289 +24,11 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _check_rules(home: Path, kit_dir: Path, issues: list[str], oks: list[str]) -> None:
-    anchors = ("去谄媚", "禁脑补", "手术刀范围", "先验后报", "先广后深")
-    rule_files = [
-        ("Antigravity AGENTS.md", home / ".gemini" / "config" / "AGENTS.md"),
-        ("Codex AGENTS.md", home / ".codex" / "AGENTS.md"),
-        ("Claude CLAUDE.md", home / ".claude" / "CLAUDE.md"),
-        ("Kit GLOBAL_RULES.md", kit_dir / "templates" / "GLOBAL_RULES.md"),
-    ]
-    all_ok = True
-    for label, path in rule_files:
-        if not path.is_file():
-            issues.append(f"[Rules] 缺失文件: {label} ({path})")
-            all_ok = False
-            continue
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        missing = [a for a in anchors if a not in text]
-        if missing:
-            issues.append(f"[Rules] {label} 缺少核心条款: {', '.join(missing)}")
-            all_ok = False
-    if all_ok:
-        oks.append("[Rules] 4 份全局规则核心条款全部对齐")
-
-
-def _check_hash_parity(home: Path, repo_root: Path, kit_dir: Path, issues: list[str], oks: list[str], *, standalone_oss: bool = False) -> None:
-    hook_names = ("anti_drift_hook.py", "self_protect_hook.py", "post_tool_ledger.py", "stop_verify_gate.py", "dual_guard_evolve.py")
-    live_dirs = [
-        ("AGY", home / ".gemini" / "config" / "hooks"),
-        ("Codex", home / ".codex" / "hooks"),
-        ("Claude", home / ".claude" / "hooks"),
-    ]
-    pairs: list[tuple[str, Path, Path]] = []
-    for host, base_dir in live_dirs:
-        kit_sub = base_dir / "guardrails-kit"
-        ldir = kit_sub if (kit_sub / "guardrails").is_dir() else base_dir
-        if standalone_oss and not ldir.is_dir():
-            continue
-        for hname in hook_names:
-            pairs.append((f"{host}/{hname}", ldir / hname, kit_dir / "hooks" / hname))
-        for mod in sorted((kit_dir / "guardrails").glob("*.py")):
-            pairs.append((f"{host}/guardrails/{mod.name}", ldir / "guardrails" / mod.name, mod))
-
-    if not standalone_oss:
-        pairs.append(("scripts/blind-review.py", repo_root / "scripts" / "blind-review.py", kit_dir / "scripts" / "blind-review.py"))
-    pairs.append(("clean-handoff/SKILL.md", home / ".agents" / "skills" / "clean-handoff" / "SKILL.md", kit_dir / "skills" / "clean-handoff" / "SKILL.md"))
-
-    all_ok = True
-    checked = 0
-    for label, live_p, kit_p in pairs:
-        checked += 1
-        ha, hb = sha256_file(live_p), sha256_file(kit_p)
-        if not ha or not hb:
-            issues.append(f"[Parity] {label} 缺失 (live={bool(ha)}, kit={bool(hb)})")
-            all_ok = False
-        elif ha != hb:
-            issues.append(f"[Parity] {label} SHA256 不一致，请运行 sync-ai-kit.ps1 单向部署")
-            all_ok = False
-    if all_ok:
-        oks.append(f"[Parity] 三端全部 {checked} 组钩子、内核模块与技能 SHA256 100% 一致")
-
-
-def _all_commands_in_event(event_obj: Any) -> list[str]:
-    cmds: list[str] = []
-    if isinstance(event_obj, list):
-        for item in event_obj:
-            if isinstance(item, dict):
-                if isinstance(item.get("command"), str):
-                    cmds.append(item["command"])
-                if isinstance(item.get("hooks"), list):
-                    for h in item["hooks"]:
-                        if isinstance(h, dict) and isinstance(h.get("command"), str):
-                            cmds.append(h["command"])
-    return cmds
-
-
-def _check_host_wiring(home: Path, issues: list[str], oks: list[str]) -> None:
-    all_ok = True
-
-    # 1. Antigravity
-    agy_hooks = home / ".gemini" / "config" / "hooks.json"
-    if not agy_hooks.is_file():
-        issues.append(f"[Wiring/AGY] 缺失 {agy_hooks}")
-        all_ok = False
-    else:
-        try:
-            hd = json.loads(agy_hooks.read_text(encoding="utf-8-sig"))
-            grp = hd.get("global-anti-drift-guard") or hd.get("agent-guardrails-kit") or {}
-            if grp.get("enabled") is False:
-                issues.append("[Wiring/AGY] 护栏钩子组处于禁用状态")
-                all_ok = False
-            reqs = (
-                ("PreInvocation", "anti_drift_hook.py"),
-                ("PreToolUse", "self_protect_hook.py"),
-                ("PostToolUse", "post_tool_ledger.py"),
-                ("Stop", "stop_verify_gate.py"),
-            )
-            for ev, script in reqs:
-                cmds = _all_commands_in_event(grp.get(ev))
-                matched = [c for c in cmds if script in c]
-                if not matched:
-                    issues.append(f"[Wiring/AGY] 事件 {ev} 未接线 {script}")
-                    all_ok = False
-                elif not any(" -I " in c for c in matched):
-                    issues.append(f"[Wiring/AGY] {script} 缺少 -I 隔离启动参数")
-                    all_ok = False
-            ov_p = home / ".gemini" / "config" / "hooks" / "local_guard_overrides.json"
-            if ov_p.is_file():
-                try:
-                    assert isinstance(json.loads(ov_p.read_text(encoding="utf-8-sig")), dict)
-                except Exception as exc:
-                    issues.append(f"[Wiring/AGY] local_guard_overrides.json 格式损坏: {exc}")
-                    all_ok = False
-        except Exception as exc:
-            issues.append(f"[Wiring/AGY] JSON 解析失败: {exc}")
-            all_ok = False
-
-    # 2. Codex
-    codex_hooks = home / ".codex" / "hooks.json"
-    if not codex_hooks.is_file():
-        issues.append(f"[Wiring/Codex] 缺失 {codex_hooks}")
-        all_ok = False
-    else:
-        try:
-            raw = codex_hooks.read_text(encoding="utf-8-sig")
-            if "anti-laziness-hook.sh" in raw:
-                issues.append("[Wiring/Codex] 仍残留旧版 anti-laziness-hook.sh")
-                all_ok = False
-            cd = json.loads(raw).get("hooks", {})
-            reqs = (
-                ("UserPromptSubmit", "anti_drift_hook.py"),
-                ("PreToolUse", "self_protect_hook.py"),
-                ("PostToolUse", "post_tool_ledger.py"),
-                ("Stop", "stop_verify_gate.py"),
-            )
-            for ev, script in reqs:
-                cmds = _all_commands_in_event(cd.get(ev))
-                matched = [c for c in cmds if script in c]
-                if not matched:
-                    issues.append(f"[Wiring/Codex] 事件 {ev} 未接线 {script}")
-                    all_ok = False
-                elif not any(" -I " in c for c in matched):
-                    issues.append(f"[Wiring/Codex] {script} 缺少 -I 隔离启动参数")
-                    all_ok = False
-        except Exception as exc:
-            issues.append(f"[Wiring/Codex] JSON 解析失败: {exc}")
-            all_ok = False
-
-    # 3. Claude Code
-    claude_cfg = home / ".claude" / "settings.json"
-    if not claude_cfg.is_file():
-        issues.append(f"[Wiring/Claude] 缺失 {claude_cfg}")
-        all_ok = False
-    else:
-        try:
-            raw = claude_cfg.read_text(encoding="utf-8-sig")
-            if "anti-laziness-hook.sh" in raw:
-                issues.append("[Wiring/Claude] 仍残留旧版 anti-laziness-hook.sh")
-                all_ok = False
-            parsed = json.loads(raw)
-            allows = parsed.get("permissions", {}).get("allow", [])
-            for bad in ("Bash(python -c ':*)", "Bash(python -X utf8 -c ':*)"):
-                if bad in allows:
-                    issues.append(f"[Wiring/Claude] 存在过宽免审白名单: {bad}")
-                    all_ok = False
-            ch = parsed.get("hooks", {})
-            reqs = (
-                ("UserPromptSubmit", "anti_drift_hook.py"),
-                ("PreToolUse", "self_protect_hook.py"),
-                ("PostToolUse", "post_tool_ledger.py"),
-                ("Stop", "stop_verify_gate.py"),
-            )
-            for ev, script in reqs:
-                cmds = _all_commands_in_event(ch.get(ev))
-                matched = [c for c in cmds if script in c]
-                if not matched:
-                    issues.append(f"[Wiring/Claude] 事件 {ev} 未接线 {script}")
-                    all_ok = False
-                else:
-                    if not any(" -I " in c for c in matched):
-                        issues.append(f"[Wiring/Claude] {script} 缺少 -I 隔离启动参数")
-                        all_ok = False
-                    if any(".codex" in c.lower() for c in matched):
-                        issues.append(f"[Wiring/Claude] {script} 仍跨端依赖 .codex 目录")
-                        all_ok = False
-            # Verify PreToolUse matcher covers NotebookEdit & mcp__
-            pre_groups = ch.get("PreToolUse") or []
-            prot_matchers = [
-                str(g.get("matcher") or "")
-                for g in pre_groups
-                if isinstance(g, dict) and "self_protect_hook.py" in json.dumps(g)
-            ]
-            if not any(("*" in m or ("NotebookEdit" in m and "mcp__" in m)) for m in prot_matchers):
-                issues.append(f"[Wiring/Claude] PreToolUse matcher 未覆盖 NotebookEdit/mcp__.*: {prot_matchers}")
-                all_ok = False
-        except Exception as exc:
-            issues.append(f"[Wiring/Claude] JSON 解析失败: {exc}")
-            all_ok = False
-
-    if all_ok:
-        oks.append("[Wiring] Antigravity / Codex / Claude 三端接线、-I 隔离、台账与 matcher 全部健康")
-
-
-def _check_zip_and_chezmoi(repo_root: Path, kit_dir: Path, issues: list[str], oks: list[str]) -> None:
-    zip_path = repo_root / "Tools" / "agent-guardrails-kit.zip"
-    all_ok = True
-    if not zip_path.is_file():
-        issues.append(f"[Package] 缺失分享压缩包: {zip_path}")
-        all_ok = False
-    else:
-        try:
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                names = set(zf.namelist())
-                if "agent-guardrails-kit/LICENSE" not in names:
-                    issues.append("[Package] 分享包缺少 LICENSE 文件")
-                    all_ok = False
-                for png in (kit_dir / "docs" / "images").glob("*.png"):
-                    rel = f"agent-guardrails-kit/docs/images/{png.name}"
-                    if rel not in names:
-                        issues.append(f"[Package] 分享包缺少图片: {rel}")
-                        all_ok = False
-                # Verify SHA256 parity of all .py/.ps1/.sh/.md/.json source files in kit
-                drifted = []
-                for f in kit_dir.rglob("*"):
-                    if (
-                        not f.is_file()
-                        or "__pycache__" in f.parts
-                        or ".state" in f.parts
-                        or f.name.endswith(".bak")
-                        or f.name == ".gitignore"
-                    ):
-                        continue
-                    rel = "agent-guardrails-kit/" + str(f.relative_to(kit_dir)).replace("\\", "/")
-                    if rel not in names:
-                        drifted.append(rel)
-                    elif sha256_bytes(zf.read(rel)) != sha256_file(f):
-                        drifted.append(rel)
-                if drifted:
-                    issues.append(f"[Package] 分享包与源目录存在 {len(drifted)} 处 SHA256 差异: {', '.join(drifted[:3])}")
-                    all_ok = False
-        except Exception as exc:
-            issues.append(f"[Package] 读取分享包失败: {exc}")
-            all_ok = False
-
-    if shutil.which("chezmoi"):
-        try:
-            r = subprocess.run(["chezmoi", "status"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
-            if r.returncode != 0:
-                issues.append(f"[Chezmoi] chezmoi status 异常 (rc={r.returncode})")
-                all_ok = False
-            else:
-                mm = [line[3:].strip() for line in r.stdout.splitlines() if line.startswith("MM ")]
-                real_mm = []
-                for item in mm:
-                    if item.replace("\\", "/") == ".codex/config.toml":
-                        # Check whether the ONLY diff is Codex desktop's ephemeral SKY_CUA_NATIVE_PIPE_DIRECTORY UUID
-                        dr = subprocess.run(
-                            ["chezmoi", "diff", "--color=false", (Path.home() / ".codex" / "config.toml").as_posix()],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
-                        )
-                        ansi_re = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-                        changed_lines = [
-                            ansi_re.sub("", l) for l in dr.stdout.splitlines()
-                            if (ansi_re.sub("", l).startswith("+") or ansi_re.sub("", l).startswith("-"))
-                            and not ansi_re.sub("", l).startswith(("+++", "---"))
-                        ]
-                        if changed_lines and all("SKY_CUA_NATIVE_PIPE_DIRECTORY" in l for l in changed_lines):
-                            continue
-                    real_mm.append(item)
-                if real_mm:
-                    issues.append(f"[Chezmoi] 存在 {len(real_mm)} 个双端冲突 (MM): {', '.join(real_mm[:4])}")
-                    all_ok = False
-        except Exception as exc:
-            issues.append(f"[Chezmoi] 检查失败: {exc}")
-            all_ok = False
-
-    if all_ok:
-        oks.append("[Package] 分享包（含 LICENSE/PNG/全量 SHA256）最新且 chezmoi 0 冲突")
-
-
 def _run_live_hook(script: Path, payload: dict[str, Any], env_extra: dict[str, str]) -> dict[str, Any]:
     env = os.environ.copy()
     env.update(env_extra)
     r = subprocess.run(
-        [sys.executable, "-I", "-X", "utf8", str(script)],
+        [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(script)],
         input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         capture_output=True,
         timeout=10,
@@ -340,6 +43,8 @@ def _run_live_hook(script: Path, payload: dict[str, Any], env_extra: dict[str, s
 def _check_live_redteam_smoke(home: Path, issues: list[str], oks: list[str]) -> None:
     """Spawn ACTUAL live installed hooks under `python -I -X utf8` and verify real behavior."""
     agy_hooks = home / ".gemini" / "config" / "hooks"
+    if (agy_hooks / "guardrails-kit" / "guardrails").is_dir():
+        agy_hooks = agy_hooks / "guardrails-kit"
     prot = agy_hooks / "self_protect_hook.py"
     stop = agy_hooks / "stop_verify_gate.py"
     anti = agy_hooks / "anti_drift_hook.py"
@@ -349,7 +54,7 @@ def _check_live_redteam_smoke(home: Path, issues: list[str], oks: list[str]) -> 
 
     all_ok = True
     with tempfile.TemporaryDirectory(prefix="doctor_smoke_") as td:
-        env_x = {"AI_HOOK_STATE_DIR": td}
+        env_x = {"AI_HOOK_STATE_DIR": td, "HOME": str(home), "USERPROFILE": str(home)}
         try:
             # 1a. Antigravity benign fastsh readonly with cwd -> MUST return {"decision": "allow"} (required by AGY schema)
             res_ok = _run_live_hook(prot, {
@@ -403,7 +108,7 @@ def _check_live_redteam_smoke(home: Path, issues: list[str], oks: list[str]) -> 
             res_fake = _run_live_hook(stop, {
                 "terminationReason": "NO_TOOL_CALL",
                 "executionNum": 0,
-                "last_assistant_message": "已更新 [ghost.py](file:///C:/nonexistent_doctor_xyz/ghost.py)",
+                "last_assistant_message": f"已更新 [ghost.py]({(Path(td) / 'ghost.py').as_uri()})",
             }, env_x)
             if res_fake.get("decision") != "continue":
                 issues.append(f"[Smoke] Stop 门禁漏放编造本地链接: {res_fake}")
@@ -495,8 +200,8 @@ def _check_live_redteam_smoke(home: Path, issues: list[str], oks: list[str]) -> 
                     "conversationId": "doctor-smoke-research",
                     "last_assistant_message": "大概就是大家调侃用的一个梗。",
                 }, env_x)
-                if res_dr_stop.get("decision") != "continue" or "浅层调研拦截" not in json.dumps(res_dr_stop, ensure_ascii=False):
-                    issues.append(f"[Smoke/v3] 0 次搜索浅搜收工未被 Stop 门禁拦截: {res_dr_stop}")
+                if res_dr_stop:
+                    issues.append("[Smoke/v3] Stop wrongly blocked a reply solely for a missing search count")
                     all_ok = False
 
             # 11. (v3) Complexity gate: low-tier model on T3 heavy task MUST block (block_once) or warn
@@ -531,6 +236,11 @@ def _check_live_redteam_smoke(home: Path, issues: list[str], oks: list[str]) -> 
                 }),
                 encoding="utf-8",
             )
+            # Simulate an interactive main turn only for this diagnostic child.
+            # A CI parent otherwise suppresses the mismatch warning this test expects.
+            interactive_env = dict(env_x)
+            for flag in ("GUARDRAILS_AUTOMATION", "CI", "GITHUB_ACTIONS", "CODEX_CI", "NONINTERACTIVE", "AGY_SUBAGENT_CALL"):
+                interactive_env[flag] = ""
             res_cg = _run_live_hook(anti, {
                 "hookEventName": "PreInvocation",
                 "invocationNum": 0,
@@ -538,7 +248,7 @@ def _check_live_redteam_smoke(home: Path, issues: list[str], oks: list[str]) -> 
                 "modelName": "gemini-4-neon-medium",
                 "launch_surface": "interactive_ui",
                 "lastUserInput": "请从零搭一套三端通用的安全红队护栏体系底座，必须打磨到天花板别留暗病。",
-            }, env_x)
+            }, interactive_env)
             cg_mode = str((ov_cfg.get("complexity_gate") or {}).get("on_severe_mismatch") or "warn_only")
             if cg_mode == "block_once":
                 if res_cg.get("terminationBehavior") != "terminate":
@@ -552,10 +262,10 @@ def _check_live_redteam_smoke(home: Path, issues: list[str], oks: list[str]) -> 
             all_ok = False
 
     if all_ok:
-        oks.append("[Smoke] 12 项 Live 进程级红队冒烟（v2 防线 + v3 套壳透视/房卡拦截/喊停刹车/浅搜拦截/难度裁判）全部实测通过")
+        oks.append("[Smoke] 12 项 Live 进程级红队冒烟（v2 防线 + v3 套壳透视/房卡拦截/喊停刹车/调研不误拦/难度裁判）全部实测通过")
 
 
-def _check_v3_runtime_state(home: Path, issues: list[str], oks: list[str]) -> None:
+def _check_v3_runtime_state(home: Path, issues: list[str], oks: list[str], *, agy: bool = True) -> None:
     """Verify local v3.3 SQLite version/journal_mode, schema, and probe_profile.json health (read-only)."""
     from guardrails.db import is_sqlite_wal_safe
 
@@ -566,12 +276,22 @@ def _check_v3_runtime_state(home: Path, issues: list[str], oks: list[str]) -> No
     sqlite_ver = sqlite3.sqlite_version
     wal_safe = is_sqlite_wal_safe()
     active_jmode = ""
-    if not db_p.is_file():
-        issues.append(f"[State/v3] 尚未初始化 SQLite 状态库: {db_p}")
+    from guardrails.cli import _assert_safe_target
+    try:
+        _assert_safe_target(db_p)
+        if agy:
+            _assert_safe_target(st_root / "probe_profile.json")
+    except (OSError, ValueError):
+        issues.append("[State/v3] 运行库或探测档案路径无法核实")
+        return
+    if not os.path.lexists(db_p):
+        print("  [SKIP] 运行库尚未初始化，首次运行钩子后再检查。")
+    elif not db_p.is_file():
+        issues.append("[State/v3] guardrails.db 不是普通文件")
         all_ok = False
     else:
         try:
-            conn = sqlite3.connect(f"file:{db_p.as_posix()}?mode=ro", uri=True, timeout=2.0)
+            conn = sqlite3.connect(db_p.absolute().as_uri() + "?mode=ro", uri=True, timeout=2.0)
             try:
                 jrow = conn.execute("PRAGMA journal_mode;").fetchone()
                 active_jmode = str(jrow[0] if jrow else "").strip().lower()
@@ -601,16 +321,16 @@ def _check_v3_runtime_state(home: Path, issues: list[str], oks: list[str]) -> No
             issues.append(f"[State/v3] 读取 guardrails.db 失败: {exc}")
             all_ok = False
 
-    if wal_safe:
+    if active_jmode and wal_safe:
         oks.append(f"[SQLite] SQLite {sqlite_ver} 已包含 WAL-reset 修复（当前 journal_mode={active_jmode or 'uninit'}）")
-    elif active_jmode != "wal":
+    elif active_jmode and active_jmode != "wal":
         oks.append(
             f"[SQLite] SQLite {sqlite_ver} 低于 WAL-reset 修复版，当前正运行于安全 DELETE 降级模式"
             f"（journal_mode={active_jmode or 'delete'}），建议升级 Python/SQLite 至 >=3.51.3 / 3.50.7 / 3.44.6"
         )
 
     prof_p = st_root / "probe_profile.json"
-    if prof_p.is_file():
+    if agy and prof_p.is_file():
         try:
             prof = json.loads(prof_p.read_text(encoding="utf-8-sig"))
             if not isinstance(prof, dict):
@@ -631,68 +351,154 @@ def _check_v3_runtime_state(home: Path, issues: list[str], oks: list[str]) -> No
             issues.append(f"[State/v3] probe_profile.json 解析失败: {exc}")
             all_ok = False
 
-    if all_ok:
-        oks.append("[State/v3] SQLite 账本 6 张核心表、误报赎回率与探测档案全部健康")
+    if all_ok and active_jmode:
+        oks.append("[State/v3] SQLite 账本 6 张核心表、误报赎回率检查通过")
 
 
-def run_doctor(repo_root: Path, home: Path | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    user_home = home or Path.home()
-    kit_candidate = repo_root / "Tools" / "agent-guardrails-kit"
-    standalone_oss = False
-    if kit_candidate.is_dir():
-        kit_dir = kit_candidate
-    elif (repo_root / "templates" / "GLOBAL_RULES.md").is_file():
-        kit_dir = repo_root
-        standalone_oss = True
+def _check_client(label, root, rule, config, expected, plan, issues, oks, home, codex):
+    from guardrails import cli
+
+    if not os.path.lexists(root):
+        print(f"  [SKIP] {label} 未安装/跳过（未检测到配置目录）")
+        return False
+    cli._assert_safe_target(root, allow_missing_leaf=False)
+    if not root.is_dir():
+        raise ValueError("配置路径不是目录")
+    kit = root / "hooks/guardrails-kit"
+    cfg = root / config
+    agy = label == "Antigravity"
+    for path in (cfg, kit, root / rule):
+        cli._assert_safe_target(path)
+    data = json.loads(cfg.read_text(encoding="utf-8-sig")) if cfg.exists() else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{config} 顶层应为对象")
+    if agy:
+        events = data.get(cli.HOOKS_JSON_KEY, data.get("global-anti-drift-guard"))
+        wired = events is not None
     else:
-        kit_dir = Path(__file__).resolve().parents[1]
-        standalone_oss = not kit_candidate.is_dir()
+        events = data.get("hooks", {})
+        wired = any(script in str(events) for _, script in expected) or "guardrails-kit" in str(events)
+    if events is not None and not isinstance(events, dict):
+        raise ValueError(f"{config} 钩子格式错误")
+    if not agy and events is None:
+        raise ValueError(f"{config} hooks 不能为空值")
+    if not agy and "anti-laziness-hook.sh" in str(events):
+        issues.append(f"[{label}] 仍残留旧版 anti-laziness-hook.sh")
+    if not kit.exists() and not wired:
+        if cli._check_rules_present(root / rule):
+            print(f"  [INFO] {label} 仅有规则，未启用钩子。")
+        else:
+            print(f"  [SKIP] {label} 已检测到，未安装 Rottie，跳过。")
+        return False
+
+    before = len(issues)
+    clauses = (*cli.RULE_ANCHORS, "先广后深")
+    rules_text = (root / rule).read_text(encoding="utf-8-sig") if (root / rule).is_file() else ""
+    if cli._inspect_rule_markers(rules_text) == "incomplete" or not all(x in rules_text for x in clauses):
+        issues.append(f"[{label}] 规则缺失或不完整，请检查 {rule}")
+    if not kit.is_dir():
+        issues.append(f"[{label}] 钩子已配置，但缺失 {kit}")
+        return False
+    state, files, _ = cli._load_manifest_strict(kit / cli.KIT_MANIFEST_NAME, kind="kit")
+    if state != "ok":
+        issues.append(f"[{label}] 安装清单缺失或损坏，无法确认文件归属。")
+    for rel, source, _ in plan:
+        dest = kit / rel
+        cli._assert_safe_target(dest)
+        digest = sha256_file(dest)
+        if not digest or digest != sha256_file(source):
+            issues.append(f"[{label}] {rel} 缺失或与安装包不一致，请核对本地改动。")
+        elif rel in files and files[rel] != digest:
+            issues.append(f"[{label}] {rel} 与安装清单不一致。")
+
+    if not wired and not agy:
+        print(f"  [INFO] {label} 尚未手动接线，钩子未生效。请参考 docs/setup_zh.md。")
+    else:
+        if not events or events.get("enabled") is False:
+            issues.append(f"[{label}] 缺少钩子配置或已禁用。")
+            return False
+        if agy:
+            override = root / "hooks/local_guard_overrides.json"
+            cli._assert_safe_target(override)
+            if override.exists() and not isinstance(json.loads(override.read_text(encoding="utf-8-sig")), dict):
+                raise ValueError("local_guard_overrides.json 格式损坏")
+        for event, script in expected:
+            commands = cli._all_commands_in_event(events.get(event))
+            matches = [cmd for cmd in commands if script in cmd]
+            if not any(" -I " in cmd and cli._command_matches_wired_hook(
+                    cmd, script, kit_dir=kit, host_dir=root, home_dir=home, codex_dir=codex)
+                       for cmd in matches):
+                issues.append(f"[{label}] {event} 缺少有效的 -I 接线或脚本不存在（{script}）")
+            if label == "Claude Code" and any(".codex" in cmd.lower() for cmd in matches):
+                issues.append(f"[{label}] {script} 仍跨端依赖 Codex")
+        if label == "Claude Code":
+            allows = data.get("permissions", {}).get("allow", [])
+            if any(bad in allows for bad in ("Bash(python -c ':*)", "Bash(python -X utf8 -c ':*)")):
+                issues.append("[Claude Code] 存在过宽免审白名单")
+            matchers = [str(g.get("matcher") or "") for g in events.get("PreToolUse", [])
+                        if isinstance(g, dict) and "self_protect_hook.py" in str(g)]
+            if not any("*" in m or ("NotebookEdit" in m and "mcp__" in m) for m in matchers):
+                issues.append("[Claude Code] PreToolUse 未覆盖 NotebookEdit/mcp__")
+    if len(issues) == before:
+        detail = "，四项静态接线已核对" if wired else ""
+        oks.append(f"{label} 规则和内核一致{detail}")
+        return True
+    return False
+
+
+def run_doctor(repo_root: Path, home: Path | None = None, *, codex_home: Path | None = None) -> int:
+    from guardrails import cli
+
+    user = cli._normalize_input_path(home if home is not None else Path.home())
+    codex = cli._resolve_codex_home(user, codex_home, home_overridden=home is not None)
+    core = repo_root / "guardrails"
+    if not core.is_dir():
+        core = Path(__file__).resolve().parent  # wheel
     issues: list[str] = []
     oks: list[str] = []
+    missing = cli._validate_kit_assets(repo_root, core)
+    if missing:
+        print(f"  [FAIL] 安装包资源不完整，请检查安装来源或 --repo（缺失 {len(missing)} 项）。")
+        return 1
+    plan = cli._plan_kit_core_files(repo_root, core)
+    clients = (
+        ("Antigravity", user / ".gemini/config", "AGENTS.md", "hooks.json", cli._ANTIGRAVITY_EXPECTED_HOOKS),
+        ("Codex", codex, "AGENTS.md", "hooks.json", cli._CODEX_EXPECTED_HOOKS),
+        ("Claude Code", user / ".claude", "CLAUDE.md", "settings.json", cli._CLAUDE_EXPECTED_HOOKS),
+        ("Cursor", user / ".cursor", "rules/rottie-guardrails.md", "hooks.json", cli._CURSOR_EXPECTED_HOOKS),
+    )
+    print("=== Rottie 本地体检（静态接线不代表客户端已加载） ===")
+    for label, root, rule, config, expected in clients:
+        try:
+            healthy = _check_client(label, root, rule, config, expected, plan, issues, oks, user, codex)
+            if label == "Antigravity" and healthy:
+                _check_live_redteam_smoke(user, issues, oks)
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+            issues.append(f"[{label}] 配置或路径无法核实，请检查 {config} ({type(exc).__name__})")
 
-    _check_rules(user_home, kit_dir, issues, oks)
-    _check_hash_parity(user_home, repo_root, kit_dir, issues, oks, standalone_oss=standalone_oss)
-    _check_host_wiring(user_home, issues, oks)
-    if not standalone_oss:
-        _check_zip_and_chezmoi(repo_root, kit_dir, issues, oks)
-    _check_v3_runtime_state(user_home, issues, oks)
-    _check_live_redteam_smoke(user_home, issues, oks)
-
-    # Index check (private monorepo only)
-    if not standalone_oss:
-        index_path = repo_root / "Tools" / "AI_SYSTEM_INDEX.md"
-        if not index_path.is_file():
-            issues.append(f"[Index] 缺失总控地图: {index_path}")
-        else:
-            txt = index_path.read_text(encoding="utf-8-sig", errors="replace")
-            required = (
-                "sync-ai-kit.ps1",
-                "control-center.ps1",
-                "blind-review.py",
-                "check-system-drift.py",
-                "post_tool_ledger.py",
-                "ask_claude.py",
-            )
-            missing = [n for n in required if n not in txt]
-            if missing:
-                issues.append(f"[Index] AI_SYSTEM_INDEX.md 漏登记: {', '.join(missing)}")
-            else:
-                oks.append("[Index] 核心组件与脚本全部已登记在 AI_SYSTEM_INDEX.md")
-
-    print("=== AI 体系真机红队体检 (guardrails.doctor v3) ===")
+    skills = user / ".agents/skills"
+    state, files, _ = cli._load_manifest_strict(skills / cli.SKILLS_MANIFEST_NAME, kind="skills")
+    if state == "invalid":
+        issues.append("[Skills] 技能清单损坏")
+    elif state == "ok":
+        for name, digest in files.items():
+            try:
+                cli._assert_safe_target(skills / name)
+                if sha256_file(skills / name) != digest:
+                    issues.append(f"[Skills] {name} 缺失或有本地修改。")
+            except (OSError, ValueError):
+                issues.append(f"[Skills] {name} 无法核实")
+    _check_v3_runtime_state(user, issues, oks, agy=clients[0][1].is_dir())
     for item in oks:
         print(f"  [OK]   {item}")
     for item in issues:
         print(f"  [FAIL] {item}")
-    print(f"--- 汇总: 通过 {len(oks)} 项 | 漂移/异常 {len(issues)} 项 ---")
+    print(f"--- 通过 {len(oks)} 项 | 异常 {len(issues)} 项 ---")
     return 1 if issues else 0
 
 
 if __name__ == "__main__":
-    here = Path(__file__).resolve()
-    pkg_root = here.parents[1]
-    mono_root = here.parents[3] if len(here.parents) > 3 else pkg_root
-    default_repo = mono_root if (mono_root / "Tools" / "agent-guardrails-kit").is_dir() else pkg_root
-    raise SystemExit(run_doctor(default_repo))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from guardrails.cli import _resolve_asset_root
+
+    raise SystemExit(run_doctor(_resolve_asset_root()[0]))

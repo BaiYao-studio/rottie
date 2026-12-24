@@ -128,18 +128,16 @@ class TestVerifyWhitelist(unittest.TestCase):
             "python3.12 -m pytest",
             "py -3 -m pytest",
             "pytest -H tests/",
-            "python tests/test_smoke.py",
-            "python tests/smoke_test.py",
             "python -I -S -X utf8 guardrails/secrets_scanner.py .",
             "python -W ignore scripts/doctor.py",
             "python scripts/probe_hosts.py",
             "python scripts/blind-review.py",
-            "python scripts/check-system-drift.py",
+            "python guardrails/doctor.py",
             # Shell syntax check & PowerShell drift check
             "bash -n scripts/deploy.sh",
             "bash -C -n scripts/deploy.sh",
             "sh -n scripts/deploy.sh",
-            "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync-ai-kit.ps1",
+            "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-guardrails.ps1",
         ]
         for cmd in valid_cmds:
             with self.subTest(cmd=cmd):
@@ -178,6 +176,9 @@ class TestVerifyWhitelist(unittest.TestCase):
             "python foo.py --tag test_x",
             "python tests/test_dir/helper.py",
             "python test_notes.txt",
+            "python tests/test_smoke.py",
+            "python tests/smoke_test.py",
+            "python test_ok.py",
             "python -c \"print('test_ok.py')\"",
             "python -Ic \"import unittest\"",
             "python -",
@@ -246,8 +247,8 @@ class TestVerifyWhitelist(unittest.TestCase):
             "bash -n",
             "bash -lc 'echo pytest'",
             "sh -ec 'pytest'",
-            "pwsh -File ordinary.ps1 check-system-drift",
-            "pwsh -File unrelated-sync-ai-kit-demo.ps1",
+            "pwsh -File ordinary.ps1 verify-guardrails",
+            "pwsh -File unrelated-verify-guardrails-demo.ps1",
             "echo pytest",
         ]
         for cmd in invalid_cmds:

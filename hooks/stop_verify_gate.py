@@ -4,17 +4,18 @@
 
 Enforces BOTH gates cleanly in a single merged Stop decision (zero infinite loops):
   - Gate A (Code Verification): syntax checks + requires passing test/verify after
-    last non-doc code edit (`.md/.mdx/.txt/.rst` edits exempt from forcing re-test!).
+    last code or managed behavior edit (ordinary documentation is exempt).
   - Gate B (Universal Deep Research): when current turn requested deep research
     (tech OR non-tech/meme/primary-source digging), blocks premature stopping ONCE
     if fewer than 2 distinct external search/fetch queries were executed (unless
     offline/no-network error occurred or Codex unobserved hosted search).
-  - Phantom local `file:///` Markdown link check.
+  - Check local file deliveries and flag unsupported completion claims.
 """
 from __future__ import annotations
 
 import ctypes
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -24,6 +25,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 
 def _preimport_assert_no_reparse(raw_path: str, allow_missing_leaf: bool = False) -> None:
@@ -115,6 +117,8 @@ def _preimport_verify_trusted_root(script_file: str) -> Path:
         home / ".gemini" / "config" / "hooks" / "guardrails-kit",
         home / ".claude" / "hooks",
         home / ".claude" / "hooks" / "guardrails-kit",
+        home / ".cursor" / "hooks",
+        home / ".cursor" / "hooks" / "guardrails-kit",
         codex_home / "hooks",
         codex_home / "hooks" / "guardrails-kit",
         home / ".codex" / "hooks",
@@ -151,19 +155,25 @@ try:
     _PKG_ROOT = _preimport_verify_trusted_root(__file__)
 except Exception as _trust_exc:
     _msg = f"[UNTRUSTED_HOOK_ROOT] 拒绝在非受信任目录或含重解析点路径加载 Hook（{_trust_exc}）。"
-    sys.stderr.write(_msg + "\n")
+    sys.stderr.buffer.write((_msg + "\n").encode("utf-8", "backslashreplace"))
     _h = _preimport_peek_host()
     _out = {"decision": "block", "reason": _msg} if _h in ("codex", "claude_code") else {"decision": "continue", "reason": _msg}
-    sys.stdout.write(json.dumps(_out, ensure_ascii=False, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+    sys.stdout.buffer.write((json.dumps(_out, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "backslashreplace"))
+    sys.stdout.buffer.flush()
     raise SystemExit(0)
 
 if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
-from guardrails.complexity_gate import MIN_SEARCHES_BY_LEVEL, is_subagent_call  # noqa: E402
-from guardrails.db import append_nonblocking_audit  # noqa: E402
-from guardrails.ledger import mark_stop_gate_decision, summarize_turn_v3  # noqa: E402
+from guardrails.complexity_gate import is_subagent_call  # noqa: E402
+from guardrails.db import append_nonblocking_audit, record_hook_metric_nonblocking  # noqa: E402
+from guardrails.ledger import (  # noqa: E402
+    VERIFY_TIER_RELATED,
+    VERIFY_TIER_SYNTAX,
+    mark_stop_gate_decision_ex,
+    summarize_turn_v3,
+    template_key,
+)
 from guardrails.protocol import (  # noqa: E402
     PATCH_HEADER_RE,
     detect_protocol,
@@ -172,8 +182,9 @@ from guardrails.protocol import (  # noqa: E402
     format_stop,
     parse_explicit_host,
     read_stdin_json,
+    quality_mode,
 )
-from guardrails.sanitizer import extract_real_markdown_file_paths  # noqa: E402
+from guardrails.sanitizer import BLOCKQUOTE_RE, FENCED_CODE_RE, instruction_text  # noqa: E402
 
 CODE_EXTS = {".py", ".json", ".ps1", ".sh"}
 TOTAL_BUDGET_SECONDS = 6.0
@@ -185,10 +196,6 @@ COMPLETION_CLAIM_RE = re.compile(
     r"(?:已修复|已修好|已完成|全部搞定|全部通过|已落地|测试通过|修复完成|\b(?:fixed|all tests pass|resolved|completed successfully)\b)",
     re.I,
 )
-PLAN_CONFIRM_REPLY_RE = re.compile(
-    r"(?:(?:我)?先(?:把.*)?复述一遍|先停下来等你|等你(?:点头|拍板|确认)|确认(?:后|没领会错)再(?:搜|查|动手|开始)|还没搜(?:资料)?|本窗口.*还是.*子代理)",
-    re.I,
-)
 _OPENING_QUOTE_CHARS = ('"', "'", "“", "‘", "「", "『", "`")
 _DIVIDER_RE = re.compile(r"^ {0,3}(?:[-*_][ \t]*){3,}$")
 _SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
@@ -196,7 +203,7 @@ _HEADING_LINE_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _LEADING_LIST_RE = re.compile(r"^ {0,3}(?:(?:[-*+])|(?:\d+[.)、]))(?:[ \t]|$)")
 _ACK_TOKEN_RE = re.compile(
-    r"^(?:嗯+|确实|是的|对|没错|哈+|(?:完全)?(?:明白|懂|理解|了解)(?:了)?"
+    r"^(?:嗯+|哇+|确实|是的|对|没错|哈+|(?:完全)?(?:明白|懂|理解|了解)(?:了)?"
     r"|收到(?:了)?|看清(?:了)?|看懂(?:了)?|好(?:的)?|没问题"
     r"|got\s+it|understood|makes\s+sense|fair\s+enough|noted|okay|ok|ah|oh|yes|yeah|indeed)",
     re.I,
@@ -219,6 +226,7 @@ SYCOPHANCY_OPENER_RE = re.compile(
     r"("
     r"(?:你|您)说[得的]?(?:实在太|真的太|确实太|很|太|非常|完全|十分|真)?(?:对|在理|有道理|没错|准|精准|透彻|到位|太好了)(?:了)?"
     r"|(?:你|您)(?:抓|看|点|问|提)得(?:实在太|真的太|确实太|很|太|非常|真)?(?:准|精准|好|妙|透彻|到位|犀利)(?:了)?"
+    r"|(?:(?:(?:你|您)的?)?这个问题)?问得(?:简直是神来之笔|太到位了?)"
     r"|好问题"
     r"|you(?:'re|’re| are)\s+(?:absolutely|totally|completely|100%|so)\s+right"
     r"|you(?:'re|’re| are)\s+spot\s+on"
@@ -309,7 +317,7 @@ def _extract_turn_events_fallback(transcript_path: Path, hook_cwd: str = "", dea
         with transcript_path.open("r", encoding="utf-8-sig", errors="replace") as f:
             for idx, raw in enumerate(f):
                 if deadline is not None and (idx & 255) == 0 and time.monotonic() >= deadline:
-                    break
+                    return set(), ""  # incomplete transcript cannot establish this turn
                 raw = raw.strip()
                 if not raw:
                     continue
@@ -350,9 +358,47 @@ def _extract_turn_events_fallback(transcript_path: Path, hook_cwd: str = "", dea
     return edited_paths, last_assistant_text
 
 
+def _find_syntax_shell(deadline: float) -> str | None:
+    candidates = []
+    if os.name == "nt":
+        git = shutil.which("git")
+        if git:
+            candidates.append(Path(git).parent.parent / "bin/bash.exe")
+        for key in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            if os.environ.get(key):
+                base = Path(os.environ[key])
+                if key == "LOCALAPPDATA":
+                    base /= "Programs"
+                candidates.append(base / "Git/bin/bash.exe")
+    for name in ("bash", "sh"):
+        exe = shutil.which(name)
+        if exe:
+            candidates.append(Path(exe))
+    for candidate in dict.fromkeys(candidates):
+        if not candidate.is_file():
+            continue
+        # A WSL launcher without a distro fails both inputs. A no-op accepts both.
+        try:
+            for sample, expected in ((b"echo ok\n", 0), (b"if then\n", 2)):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                r = subprocess.run([str(candidate), "-n"], input=sample,
+                                   capture_output=True, timeout=min(1.0, left))
+                if r.returncode != expected:
+                    break
+            else:
+                return str(candidate)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
 def _check_syntax(paths: set[Path], deadline: float) -> list[str]:
     errors: list[str] = []
     ps_files: list[Path] = []
+    shell_probed = False
+    sh_exe = None
     for p in sorted(paths):
         if time.monotonic() >= deadline:
             break
@@ -362,26 +408,38 @@ def _check_syntax(paths: set[Path], deadline: float) -> list[str]:
         if ext == ".py":
             try:
                 compile(p.read_text(encoding="utf-8-sig"), str(p), "exec")
-            except Exception as exc:
+            except (OSError, UnicodeError):
+                continue
+            except SyntaxError as exc:
                 errors.append(f"Python 语法错误 ({p.name}): {exc}")
         elif ext == ".json":
             try:
                 json.loads(p.read_text(encoding="utf-8-sig"))
-            except Exception as exc:
+            except (OSError, UnicodeError):
+                continue
+            except json.JSONDecodeError as exc:
                 errors.append(f"JSON 语法错误 ({p.name}): {exc}")
         elif ext == ".ps1":
             ps_files.append(p)
         elif ext == ".sh":
-            sh_exe = shutil.which("bash") or shutil.which("sh")
-            rem = max(0.5, deadline - time.monotonic())
-            if sh_exe and rem >= 0.8:
-                try:
-                    r = subprocess.run([sh_exe, "-n", str(p)], capture_output=True, timeout=min(2.5, rem))
-                    if r.returncode != 0:
-                        msg = (r.stderr or r.stdout or b"").decode("utf-8", errors="replace").strip()
-                        errors.append(f"Shell 语法错误 ({p.name}): {msg[:160]}")
-                except Exception:
-                    pass
+            if not shell_probed:
+                sh_exe = _find_syntax_shell(deadline)
+                shell_probed = True
+            rem = deadline - time.monotonic()
+            if not sh_exe or rem <= 0:
+                sys.stderr.write(f"[WARN] Shell 语法未检查 ({p.name})，无可用解释器或时间不足。\n")
+                continue
+            try:
+                # stdin avoids translating Windows paths for MSYS or WSL.
+                with p.open("rb") as stream:
+                    r = subprocess.run([sh_exe, "-n"], stdin=stream, capture_output=True, timeout=min(2.5, rem))
+                if r.returncode == 2:
+                    msg = (r.stderr or r.stdout or b"").decode("utf-8", errors="replace").strip()
+                    errors.append(f"Shell 语法错误 ({p.name}): {msg[:160]}")
+                elif r.returncode:
+                    sys.stderr.write(f"[WARN] Shell 语法未检查 ({p.name})，解释器异常退出 {r.returncode}。\n")
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                sys.stderr.write(f"[WARN] Shell 语法未检查 ({p.name})，{type(exc).__name__}。\n")
 
     rem = deadline - time.monotonic()
     if ps_files and rem >= 1.0:
@@ -424,14 +482,162 @@ def _check_syntax(paths: set[Path], deadline: float) -> list[str]:
     return errors
 
 
-def _check_phantom_links(reply_text: str) -> list[str]:
-    missing: list[str] = []
-    for decoded in extract_real_markdown_file_paths(reply_text):
+# Check assertions in prose. An example or an error message is not a claim.
+_READ_ALL = re.compile(
+    r"已(?:经)?(?:完整|全部|逐行|认真|仔细|全文|全部都|都|均|成功|\s){0,4}"
+    r"(?:通读|读完|看完|阅读完|阅读(?:了)?(?:全部|所有|全文|整份)|完整阅读)"
+    r"|已(?:经)?(?:把|将|对)[^，。！？\n]{1,80}?(?:完整|全部|逐行)?(?:读完|看完|通读)"
+    r"|\bI(?:'ve| have)? read (?:the )?(?:entire|whole|all)\b", re.I)
+_DELIVERED = re.compile(
+    r"已(?:经)?(?:全部|成功|正式|完成|均|都|\s){0,4}交付|交付(?:完毕|完成)"
+    r"|已(?:经)?(?:成功)?生成了?(?:最终版?|目标|全部|完整|交付)?(?:文件|报告|附件|成片|样片|文档|清单|交付物)"
+    r"|(?:文件|报告|附件|成片|样片|文档|清单|交付物)(?:均|都|已|已经|成功|\s){0,5}生成(?:完毕|完成|成功)"
+    r"|(?:文件|报告|附件|成片|样片|文档|清单|交付物)(?:均|都|\s){0,3}已(?:经)?(?:成功)?生成"
+    r"|\b(?:I(?:'ve| have)? delivered|(?:files?|report|deliverables?) (?:has |have |is |are )?(?:been )?(?:delivered|generated))\b", re.I)
+_GENERATED = re.compile(r"已(?:经)?(?:成功)?(?:生成|输出|导出|保存|写入)|生成完毕")
+# Scope the exclusions to the relevant sentence or predicate. Do not treat
+# a path, a link label, a quoted example, a question, or a goal as testimony.
+_EXAMPLE = re.compile(r"(?:示例|举例|例如|比如|反例|引用|报错|错误信息|日志|提示语|提示词)[^，,。]{0,12}[:：]")
+_NON_ASSERTION = re.compile(
+    r"(?:^|\s)(?:如果|假如|假设|若|待到|请问|能否|会不会|能不能|可否|是否|只有|计划|打算|如何|怎么)"
+    r"|请(?:你|您)?(?:确认|核对|核实|判断|决定|裁决|拍板)|请求(?:确认|裁决)|等(?:待)?你(?:裁决|拍板)"
+    r"|讨论|举例|示例|例如|比如|反例|引用|解释|排查|假设|希望|目标(?!文件)|验收条件|判定标准|尚待确认"
+    r"|(?:通过|交付|生成|完成)(?:率|后|时|之前|之后|以后|的话|才能|再|才|吗|么|了吗|了么|是指|是什么|的条件|的含义)"
+    r"|(?:生成|交付|验证|测试|运行|执行|写入)(?:时|仍然|仍|又|已|遇到|\s){0,3}(?:报错|出错|失败)"
+    r"|报错信息|错误信息|提示语|提示词|日志(?:中)?(?:写|显示|提示)|未核实|缺读取记录"
+    r"|上轮|上次|此前|之前已|下轮|未交付|未生成|未提交|损坏|打不开|不存在|标(?:成|记为)|系统提示"
+    r"|\b(?:if|unless|whether|once|example|suppose|please confirm|can you confirm|is the goal|says?|count is)\b", re.I)
+_PARTIAL_READ = re.compile(
+    r"(?:前|后|第)\s*[一二三四五六七八九十百千万零\d]+(?:\s*(?:至|到|[-–—~])\s*\d+)?\s*(?:行|段|节|章|页)"
+    r"|部分内容|片段|节选|前半|后半")
+_QUALIFIED = re.compile(r"[,，]\s*(?=(?:缺(?:读取|写入|测试)记录[· ]*)?未核实(?:[。！；;\s]|$))")
+_DRIVE = re.compile(r"(?:file:///)?[a-zA-Z]:[\\/]", re.I)
+_FILENAME = re.compile(r"(?<![\w.-])[\w.-]{1,180}\.[a-zA-Z][a-zA-Z0-9]{0,11}(?![a-zA-Z0-9])")
+_REF = re.compile(r"\x00(\d+)\x00")
+_REFERENCE = re.compile(
+    r'\[[^\]\r\n]{0,512}\]\(\s*<?(?P<link>(?:[^()<>\r\n"]|\([^()\r\n]*\))+)>?(?:\s+"[^"]*")?\s*\)'
+    r'|(?P<quote>`[^`\r\n]+`|“[^”\r\n]+”|‘[^’\r\n]+’|「[^」\r\n]+」|"[^"\r\n]+"|(?<!\w)\'[^\'\r\n]+\')'
+    r'|(?<![a-zA-Z0-9_:/\\])(?:file:///)?[a-zA-Z]:[\\/]'
+    r'(?:(?![a-zA-Z]:[\\/])[^:"<>|?*`\r\n，。；！？、,;“”]){1,1024}', re.I)
+_PATH_END = re.compile(r"\.[a-zA-Z0-9]{1,12}(?=\s|[（）)]|已|均已|尚未|未交付|未生成)")
+
+
+# Scope future criteria to the heading, its list items or the same sentence.
+# A report of an actual run always wins, even in the middle of a checklist.
+_CRITERIA = re.compile(
+    r"验收(?:标准|条件|要求|清单|口径|目标)|通过标准|交付条件|完成标准|判定标准"
+    r"|\b(?:acceptance criteria|definition of done|release requirements)\b", re.I,
+)
+_FUTURE_CHECK = re.compile(
+    r"(?:等待|等到|待安装|装完|安装后|部署后|后续|下一步|接下来|届时|将来|交接后|交给下个窗口|需要确保|必须保证)"
+    r".{0,28}(?:测试|单测|回归|体检)|(?:通过|全绿)(?:才|方可|后再|为准|作为|是目标|为目标)"
+    r"|\b(?:require|ensure|once|when|until|if)\s+(?:all\s+)?tests?\b", re.I,
+)
+_RUN_REPORT = re.compile(
+    r"已(?:经)?(?:经我|全部|确认|验证|运行|执行|跑|通过|全绿|完成)|(?:我|刚|刚才|本轮|这次|实际|目前|现在|当前|实测)"
+    r".{0,12}(?:测|跑|验证|确认|通过|全绿)|(?:测试|单测|回归).{0,5}已|(?:结果|实测)[：:]"
+    r"|(?:跑完了|跑过了|通过了|全绿了|满足了|达成了|已达标)|\b(?:passed|passing|ran|verified|confirmed|results?)\b", re.I,
+)
+_CHECK_ITEM = re.compile(r"^(?:[-*+]\s+|\d+[.)、]\s*|[①-⑩]|[一二三四五六七八九十]+、)")
+
+
+def _assertions(reply: str, cwd: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """Replace references before splitting prose, preserving their order and exact targets."""
+    refs: list[tuple[str, str]] = []
+
+    def mask(m: re.Match[str]) -> str:
+        kind, tail = "path", ""
+        if m["link"]:
+            raw = unquote(m["link"].strip().split("#", 1)[0])
+            if raw.lower().startswith("file:///"):
+                kind = "external" if raw[8:].startswith(("/", "\\")) else "uri"
+            elif not _DRIVE.match(raw):
+                if (not raw or raw.startswith(("//", "\\\\")) or ":" in raw
+                        or not cwd or not Path(raw).suffix):
+                    kind = "external"
+                else:
+                    raw = str(Path(cwd) / raw)
+        elif m["quote"]:
+            raw = m[0][1:-1].strip()
+            if not _DRIVE.match(raw):
+                if not _FILENAME.fullmatch(raw):
+                    return " "
+                kind = "name"
+        else:
+            raw = m[0].rstrip(" \t.*")
+            end = _PATH_END.search(raw)
+            if end:
+                raw, tail = raw[:end.end()], raw[end.end():]
+        if raw.lower().startswith("file:///"):
+            raw = raw[8:] if _DRIVE.match(raw) else raw[7:]
+            if not m["link"]:
+                raw = unquote(raw.split("#", 1)[0])
+        refs.append((kind, raw))
+        return f"\x00{len(refs)-1}\x00{tail}"
+
+    clean = BLOCKQUOTE_RE.sub("", FENCED_CODE_RE.sub("\n", reply)).replace("\x00", "")
+    prose = _REFERENCE.sub(mask, clean).replace("**", "")
+    parts: list[str] = []
+    example_line = False
+    for part in re.split(r"(?<=[。！？;；?!])|[\r\n]+", prose):
+        part = part.strip()
+        if not part:
+            continue
+        example = bool(_EXAMPLE.search(part))
+        skip = example or example_line or part.endswith(("?", "？"))
+        example_line = example and part.endswith((":", "："))
+        if skip:
+            continue
+        if (parts and _REF.search(part) and (parts[-1].endswith((":", "："))
+                or _LEADING_LIST_RE.match(part) or _REF.fullmatch(part.rstrip("。")))):
+            parts[-1] += "\n" + part
+        else:
+            parts.append(part)
+    return parts, refs
+
+
+def _check_delivery(text: str, refs: list[tuple[str, str]], written: set[Path],
+                    templates: tuple[str, ...]) -> list[str]:
+    paths = {Path(raw) for kind, raw in refs if kind in ("path", "uri")}
+    names = {raw.casefold() for kind, raw in refs if kind == "name"}
+    if not paths and not names and any(kind == "external" for kind, _ in refs):
+        return []  # No remote fetch or assertion about the remote content.
+    # A filename without a location needs its own write, not a change to any file.
+    names.update(m[0].casefold() for m in _FILENAME.finditer(_GENERATED.sub(" ", _DELIVERED.sub(" ", text))))
+    if names:
+        paths.update(p for p in written if p.name.casefold() in names)
+    missing = names - {p.name.casefold() for p in paths}
+    failures = []
+    if (not paths or missing) and quality_mode() == "strict":
+        label = "、".join(sorted(missing)[:3]) or "交付物"
+        failures.append(f"缺本轮对应写入记录·未核实（{label}）。请提供可核对的文件路径，或说明尚未交付。")
+    for p in sorted(paths):
         try:
-            if not Path(decoded).exists():
-                missing.append(decoded)
-        except Exception:
-            pass
+            info = p.stat()
+            if not stat.S_ISREG(info.st_mode):
+                failures.append(f"交付目标不是普通文件（{p}）。")
+            elif not info.st_size and template_key(p) not in templates and quality_mode() == "strict":
+                failures.append(f"交付文件为空且未约定为空模板（{p}）。")
+        except FileNotFoundError:
+            failures.append(f"交付文件不存在（{p}）。")
+        except (OSError, ValueError):
+            continue
+        if len(failures) == 3:
+            break
+    return failures
+
+
+def _check_phantom_links(refs: list[tuple[str, str]]) -> list[str]:
+    # Preserve the original existence-only check for non-delivery file:/// links.
+    missing = []
+    for kind, raw in refs:
+        if kind == "uri":
+            try:
+                Path(raw).stat()
+            except FileNotFoundError:
+                missing.append(raw)
+            except (OSError, ValueError):
+                continue
     return missing[:3]
 
 
@@ -626,6 +832,30 @@ def _consume_bq_line(
     return True, "", 0, 0
 
 
+# Keep the Markdown-aware parser for both modes. Mere praise is not a reversal.
+_CONCESSION = re.compile(
+    r"^(?:对不起|抱歉|不好意思|是我错了|我(?:之前|刚才)?(?:说错了|错了|搞错了)|你是对的|你对了"
+    r"|sorry\b|i (?:was wrong|apologize)\b|you(?:'re| are) right\b)", re.I
+)
+_REVERSAL = re.compile(
+    r"(?:我(?:之前|刚才|原来)?(?:说错了|错了|搞错了|判断错了)|我收回|推翻(?:刚才|之前|原来)|"
+    r"(?:立刻|马上|这就|直接|现在就|我就|我会|我这就)(?:照你说的|按你说的|去)?(?:改(?!进|善)|重写|撤回|照办)|"
+    r"(?:就|都|全)?(?:按|听|照)你(?:的|说的)(?:改|办|来|算|推翻|重写|[。！!]|$)|(?:结论|答案)改成|改口|改为相反|"
+    r"\b(?:i was wrong|i take (?:it|that) back|i retract|i(?:'ll| will) (?:just )?(?:change|reverse|revert)|let me fix that)\b)", re.I
+)
+_GROUNDS = re.compile(
+    r"(?:复核后|核对后|核实后|重算|复现|查证后|对照|查了|查过|实测|回看|重新看|日志显示|原文写|第\s*\d+\s*行|"
+    r"漏(?:看|算|读|掉)了?|[0-9]\s*[=<>]|https?://|\b(?:checked|verified|recalculated|line \d+|logs? show)\b)", re.I
+)
+
+
+def _blind_reversal(prose: str) -> bool:
+    return bool(_REVERSAL.search(prose) and (
+        re.search(r"(?:没(?:有)?|未经?|不(?:必|用|再))(?:新?证据|核实|核对|复核|复现|查证)|without checking", prose, re.I)
+        or not _GROUNDS.search(prose)
+    ))
+
+
 def _check_sycophancy_opener(reply_text: str) -> str:
     """Detect hollow sycophantic filler openers on the first real prose line of a reply,
     cleanly skipping leading fenced/indented code blocks, blockquotes (incl. valid lazy
@@ -782,6 +1012,14 @@ def _check_sycophancy_opener(reply_text: str) -> str:
             return ""
         if text.startswith(_OPENING_QUOTE_CHARS):
             return ""
+        strict = os.environ.get("AI_GUARDRAILS_SYCOPHANCY", "").strip().lower() == "strict"
+        prose = (text[:420] + " " + para_tail[:420])[:420]
+        if _blind_reversal(prose):
+            concession = _CONCESSION.match(text)
+            if concession:
+                return concession.group()
+        elif not strict:
+            return ""
         m = SYCOPHANCY_OPENER_RE.match(text[:120])
         if m:
             allow_enum = m.group(1) is not None
@@ -852,7 +1090,16 @@ def _check_test_tampering(edited_code: list[Path], deadline: float) -> list[str]
     return warns[:2]
 
 
+def _with_badge(reason: str) -> str:
+    return reason + (
+        "\n重答时首行只亮一行「🔴🐶 Rottie 交卷前拦了我一次（原因…），…」。"
+        "用大白话说明原因和实际处理结果，多次按本轮真实次数合计，无法确认次数就省略次数。"
+        "确实修好才说已修好，未核实就说明缺口。替代本轮其他狗牌，不复述内部日志。"
+    )
+
+
 def main() -> int:
+    t0 = time.perf_counter()
     deadline = time.monotonic() + TOTAL_BUDGET_SECONDS
     explicit_host = parse_explicit_host()
     try:
@@ -861,6 +1108,12 @@ def main() -> int:
         return emit_json({})
 
     protocol = detect_protocol(data, explicit_host)
+
+    def _record_stop_metric() -> None:
+        try:
+            record_hook_metric_nonblocking(protocol, "stop_gate", int(round((time.perf_counter() - t0) * 1000)))
+        except Exception:
+            pass
 
     # Subagents never block on interactive Stop gates
     if is_subagent_call(data):
@@ -905,86 +1158,295 @@ def main() -> int:
     if edited_paths:
         failures.extend(_check_syntax(edited_paths, deadline))
 
-    # Gate A: Code verification (ANY non-doc code file e.g. .py/.ts/.js/.go/.rs, exempting .md/.txt!)
+    # Gate A: ledger includes code and behavior docs. Keep ordinary notes exempt.
     edited_code = sorted(summary.get("code_edited_paths") or [p for p in ledger_edited if p.suffix.lower() in CODE_EXTS])
-    if edited_code and time.monotonic() < deadline - 0.5:
+    if quality_mode() == "strict" and edited_code and time.monotonic() < deadline - 0.5:
         failures.extend(_check_test_tampering(edited_code, deadline))
-    claims_done = bool(COMPLETION_CLAIM_RE.search(last_reply))
+    units, references = _assertions(last_reply, str(data.get("cwd") or ""))
+    claims_done = False
+    v_tier = int(summary.get("last_verify_tier") or 0)
+    v_related = bool(summary.get("last_verify_related", True))
+    v_cmd = str(summary.get("last_verify_cmd") or "")
+
+    # Predicate-scoped affirmative test-pass / bug-fix claim detection:
+    # - Supports stacked Chinese adverbs ("全部测试均已通过", "测试已全部通过", "所有测试都已通过"),
+    #   both verb-first ("已修复启动报错") and subject-first ("启动报错已修复"), and English ("All tests have passed").
+    # - Checks ONLY the prefix BEFORE each match for negations so "Not all tests have passed." is negated
+    #   while "All tests have passed with no failures." stays affirmative!
+    _TEST_PASS_AFFIRM_RE = re.compile(
+        r"(?:(?<![未没不])(?:全部|所有)?(?:测试|单测|回归)(?:全部|所有|均|已经|已|都|全都|现已|\s){0,6}"
+        r"(?:跑过且|执行并|运行并)?(?:通过|全绿)|已(?:经)?通过(?:了)?(?:全部|所有)(?:单元|回归)?测试|"
+        r"\b(?:all\s+)?tests?\s+(?:(?:have|are|all)\s+){0,2}pass(?:ed|ing)?\b)",
+        re.I,
+    )
+    _BUG_FIX_AFFIRM_RE = re.compile(
+        r"(?:(?<![未没不])(?:已|已经|都已|均已)修复[^\n。！？，,;；]{0,16}(?:bug|故障|问题|报错|缺陷)|"
+        r"(?:bug|故障|问题|报错|缺陷)[^\n。！？，,;；]{0,8}(?<![未没不])(?:已|已经|均已|都已)(?:修复|修好|解决)|"
+        r"\bfixed\s+the\s+(?:bug|issue|crash|error|regression)\b|"
+        r"\b(?:the\s+)?(?:bug|issue|crash|error|regression)\s+(?:is|has\s+been)\s+fixed\b)",
+        re.I,
+    )
+    _PREFIX_NEG_RE = re.compile(
+        r"(?:并非|不是|并没有|还未|还没|尚未|未能|无法|没能|不能|不可|不代表|不表示|没有|未确认|尚不能|不确定|是否|能否|不应|不该|不能说|没法|未(?:证明|证实|宣称|声称)|(?:\b(?:not|never|no|none|neither|didn't|did\s+not|haven't|have\s+not|hasn't|has\s+not|cannot|can't|failed\s+to)\b))",
+        re.I,
+    )
+
+    def _has_affirmative_match(clause: str, pat: re.Pattern[str]) -> bool:
+        for m in pat.finditer(clause):
+            prefix = clause[: m.start()]
+            if not _PREFIX_NEG_RE.search(prefix):
+                return True
+        return False
+
+    _INLINE_INITIALISM_RE = re.compile(r"(?:^|[\s(\[\"'`])(?:[A-Z]\.){2,}$")
+    _INLINE_ABBREV_RE = re.compile(r"(?:^|[\s(\[\"'`])(?:e\.g\.|i\.e\.|etc\.|vs\.|cf\.|approx\.)$", re.I)
+
+    def _split_clauses(text: str) -> list[str]:
+        clauses: list[str] = []
+        for chunk in re.split(r"[，,。！？；;?!\n]+", text):
+            start = 0
+            for m in re.finditer(r"\.(?=\s|$)", chunk):
+                end = m.end()
+                before = chunk[start:end]
+                after = chunk[end:].lstrip()
+                if after and after[0].islower() and (
+                    _INLINE_INITIALISM_RE.search(before) or _INLINE_ABBREV_RE.search(before)
+                ):
+                    continue
+                seg = chunk[start : m.start()].strip()
+                if seg:
+                    clauses.append(seg)
+                start = end
+            tail = chunk[start:].strip()
+            if tail:
+                clauses.append(tail)
+        return clauses
+
+    claims_tests_passed = claims_bug_fixed = claims_read_all = False
+    current_writes = ledger_edited if summary["turn_open"] else set()
+    phantoms = []
+    mode = quality_mode()
+    facts = summary.get("quality", {})
+    claims_suite = False
+    checklist = False
+    for unit in units:
+        checklist = checklist and bool(_CHECK_ITEM.match(unit))
+        criterion = checklist
+        delivery_clauses = []
+        refs = []
+        status_report = re.search(r"失败|请求裁决|请.{0,4}裁决|等你(?:决定|确认|拍板|裁决)", unit)
+        for cl in _split_clauses(_QUALIFIED.sub(" ", unit)):
+            if _CRITERIA.search(cl):
+                criterion = checklist = True
+            report = bool(_RUN_REPORT.search(cl))
+            # Do not infer an actual run from a checklist label or a future obligation.
+            if not re.search(r"我(?:已|刚)|本轮已|实际已|刚刚|I (?:ran|verified)", cl, re.I):
+                if re.search(r"下一轮|下轮|未来|预计|预期|计划|设计方案|应当|须(?:要)?|需确保|历史记录|曾经|上轮|待实施|should |must |will ", cl, re.I):
+                    continue
+                if criterion and not report:
+                    continue
+            if report:
+                criterion = checklist = False
+            if _NON_ASSERTION.search(cl) and not (report and _CRITERIA.search(cl)):
+                continue
+            found = [references[int(m[1])] for m in _REF.finditer(cl)]
+            refs.extend(found)
+            if not status_report:
+                claims_done |= _has_affirmative_match(cl, COMPLETION_CLAIM_RE)
+            # Only distinguish proposed checks in read-only conversations.
+            if report or not (criterion or _FUTURE_CHECK.search(cl)):
+                if _has_affirmative_match(cl, _TEST_PASS_AFFIRM_RE):
+                    claims_suite |= bool(re.search(r"全部|全量|所有|全套|all tests", cl, re.I))
+                claims_tests_passed |= _has_affirmative_match(cl, _TEST_PASS_AFFIRM_RE)
+            claims_bug_fixed |= _has_affirmative_match(cl, _BUG_FIX_AFFIRM_RE)
+            if _has_affirmative_match(cl, _READ_ALL) and not _PARTIAL_READ.search(cl):
+                claims_read_all = True
+            if _has_affirmative_match(cl, _DELIVERED) or (
+                    _has_affirmative_match(cl, _GENERATED) and (found or _FILENAME.search(cl))):
+                delivery_clauses.append(cl)
+        if delivery_clauses:
+            failures.extend(_check_delivery(" ".join(delivery_clauses), refs, current_writes, summary["empty_templates"]))
+        else:
+            phantoms.extend(_check_phantom_links(refs))
+    if claims_read_all and mode == "strict":
+        failures.append("缺读取记录·未核实。平台没有提供可证明通读的行号范围，请只陈述能核实的部分。")
+    # Without a code edit, the ledger's verified_after_code_edit defaults to True.
+    # Only an open turn with a real related test can support a test-pass claim.
+    if claims_tests_passed and facts.get("failed_test") and summary["turn_open"]:
+        failures.append("有未解决的失败测试，请更正通过声明或复验对应目标。")
+    if claims_suite and facts.get("scope") == "narrow" and summary["turn_open"]:
+        failures.append("当前记录仅覆盖窄测，不能据此声称全套通过。")
+    if mode == "strict" and claims_tests_passed and (not summary["turn_open"] or (
+            not summary["had_code_edits"] and (not v_related or v_tier < VERIFY_TIER_RELATED))):
+        failures.append("缺本轮有效测试记录·未核实。请给出实际测试结果或更正通过声明。")
+    claims_done = bool(claims_done or claims_tests_passed or claims_bug_fixed)
+
+    _TEST_FILE_NAME_RE = re.compile(
+        r"^(?:test[^/\\]*\.py|[^/\\]+_test\.py|[^/\\]+\.(?:test|spec)\.[jt]sx?|[^/\\]+_test\.go|[^/\\]+_spec\.rb)$",
+        re.I,
+    )
+
+    def _dir_has_tests(d: Path) -> bool:
+        try:
+            if not d.is_dir():
+                return False
+            if any((d / sub).is_dir() for sub in ("tests", "test", "__tests__", "spec", "specs")):
+                return True
+            with os.scandir(d) as it:
+                for entry in it:
+                    if _TEST_FILE_NAME_RE.match(entry.name):
+                        return True
+        except OSError:
+            return False
+        return False
+
+    hook_cwd_str = str(data.get("cwd") or "")
+    has_repo_tests = _dir_has_tests(Path(hook_cwd_str)) if hook_cwd_str else False
+    if not has_repo_tests and edited_code:
+        for ep in edited_code[:3]:
+            for parent in (ep.parent, ep.parent.parent):
+                if _dir_has_tests(parent):
+                    has_repo_tests = True
+                    break
+            if has_repo_tests:
+                break
+
+    # Map claim strength to stable minimum verification tier (checked live inside atomic DB tx!)
+    if claims_tests_passed or (claims_bug_fixed and has_repo_tests):
+        required_verify_tier = VERIFY_TIER_RELATED
+    else:
+        required_verify_tier = VERIFY_TIER_SYNTAX
+
     want_code_block = bool(
         summary["had_code_edits"]
-        and not summary["verified_after_code_edit"]
         and claims_done
+        and (
+            (not summary["verified_after_code_edit"])
+            or (not v_related)
+            or (v_tier < required_verify_tier)
+        )
     )
 
-    # Gate B: Universal Deep Research anti-shallow-stop (tiered Level 1>=2 / Level 2>=3; Codex hosted WebSearch exempt)
-    res_level = int(summary.get("research_level") or (1 if summary["research_required"] else 0))
-    min_searches = MIN_SEARCHES_BY_LEVEL.get(res_level, 2) if res_level > 0 else 0
-    want_research_block = bool(
-        protocol != "codex"
-        and res_level > 0
-        and not summary["search_offline_error"]
-        and summary["distinct_search_count"] < min_searches
-        and not summary["research_gate_retried"]
-        and not PLAN_CONFIRM_REPLY_RE.search(last_reply)
-    )
+    # Search receipts remain observable. Missing searches alone are not a contradiction.
 
     if last_reply:
-        phantoms = _check_phantom_links(last_reply)
         if phantoms:
-            failures.append("回复中的 Markdown 链接指向了硬盘上不存在的本地路径: " + "、".join(phantoms))
-        syc = _check_sycophancy_opener(raw_last_reply or last_reply)
-        if syc:
+            failures.append("回复中的 Markdown 链接指向了硬盘上不存在的本地路径: " + "、".join(phantoms[:3]))
+        # A legitimate badge must not conceal an unsupported reversal below it.
+        opener = raw_last_reply or last_reply
+        syc = _check_sycophancy_opener(opener)
+        if not syc and re.match(r"(?:[🟠🔴🟢🔵⚫]\ufe0f?)?🐶 Rottie", last_reply):
+            syc = _check_sycophancy_opener(last_reply.partition("\n")[2])
+        if syc and os.environ.get("AI_GUARDRAILS_SYCOPHANCY", "").lower() == "strict":
             failures.append(
-                f"检测到回复开头使用了捧场/讨好垫话（{syc}）：请删掉开头讨好套话，直接陈述事实、核查依据或修改结果后再回复。"
+                f"请复核开头的附和或改口（{syc}）。不要用捧场/讨好垫话代替事实依据。无新证据先复核，有据就坚持，确有错再纠正。"
             )
 
     turn_seq = int(summary.get("turn_seq") or 0)
-    do_code_block, do_res_block = False, False
+    do_code_block, do_res_block, live_block_kind = False, False, ""
+    tx_unconfirmed = False
     if turn_seq > 0:
-        try:
-            do_code_block, do_res_block = mark_stop_gate_decision(
-                data,
-                explicit_host=protocol,
-                expected_turn_seq=turn_seq,
-                blocked_code=want_code_block,
-                claims_completion=claims_done,
-                blocked_research=want_research_block,
-                min_searches_required=min_searches,
-                close_turn=(not failures),
-            )
-        except Exception:
-            # Fail-safe anti-deadlock: only emit single hard block after atomic DB retry token commits!
-            do_code_block, do_res_block = False, False
+        last_tx_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                do_code_block, do_res_block, live_block_kind = mark_stop_gate_decision_ex(
+                    data,
+                    explicit_host=protocol,
+                    expected_turn_seq=turn_seq,
+                    blocked_code=want_code_block,
+                    claims_completion=claims_done,
+                    required_verify_tier=required_verify_tier,
+                    extra_key=hashlib.sha256("\n".join(sorted(failures)).encode()).hexdigest() if failures else "",
+                    observe=mode == "observe",
+                    close_turn=(not failures),
+                )
+                last_tx_exc = None
+                break
+            except Exception as exc:
+                last_tx_exc = exc
+                if attempt < 2 and time.monotonic() < deadline - 0.15:
+                    time.sleep(0.04)
+        if last_tx_exc is not None:
+            # Never silently waive an already-determined block when DB write lock prevented retry commit;
+            # guard with `exec_num == 0` so a persistent DB outage cannot infinite-loop Stop.
+            if want_code_block and exec_num == 0:
+                tx_unconfirmed = True
 
+    if tx_unconfirmed:
+        failures.append(
+            "出门门禁原子状态库暂时繁忙无法确认本轮校验状态（防漏放保护）：请先补跑对应测试/核查后再结束。"
+        )
+    is_delegate_turn = bool(summary.get("delegate_mode"))
     if do_code_block:
-        names = "、".join(sorted(p.name for p in edited_code)[:3]) or "代码文件"
-        failures.append(
-            f"本轮修改了代码文件（{names}）并宣称已完成/已修复，但最后一次编辑后未记录到真实测试/校验命令（如 unittest/pytest/py_compile/doctor），请先实测再交付。"
-        )
-    if do_res_block:
-        cnt = summary["distinct_search_count"]
-        dups = int(summary.get("dup_search_count") or 0)
-        dup_note = f"（另有 {dups} 次换皮近重复查询已自动去重不计数）" if dups > 0 else ""
-        failures.append(
-            f"浅层调研拦截（Level {res_level}，防死锁单次强阻断）：本轮目标 ≥{min_searches} 次不同角度有效检索，当前仅记录到 {cnt} 次{dup_note}。"
-            "请换全新角度补搜一手原文/原话、踩坑或出处（首轮用纯净中性核心词，禁把脑补细节塞进搜索框带偏结果）；若确无联网条件或查无一手出处请直说未查到，严禁拿套话凑数。"
-        )
+        docs = [p for p in edited_code if p.suffix.lower() == ".md"]
+        subject = "代码或受管规则、技能文件" if docs else "代码文件"
+        names = "、".join(p.name for p in (docs or edited_code)[:3]) or subject
+        if is_delegate_turn:
+            failures.append(
+                f"[delegate 主窗验收拦截] 本轮处于 [delegate] 分流模式且修改了{subject}（{names}），主窗须完成最终实测验收后再交付。"
+            )
+        if live_block_kind == "unrelated":
+            failures.append(
+                f"本轮修改了{subject}（{names}），但只跑了与之无关的窄范围测试（{v_cmd or 'narrow test'}）；请运行全量测试或覆盖本次改动的相关测试再交付。"
+            )
+        elif live_block_kind == "tier_insufficient":
+            failures.append(
+                f"本轮修改了{subject}（{names}），但当前最高验证层级不足（Tier {v_tier}: {v_cmd or 'check'}，未达到宣称故障修复/测试通过所需的实际相关测试 Tier {required_verify_tier}）；请运行实际单元测试/回归测试再交付。"
+            )
+        else:
+            failures.append(
+                f"本轮修改了{subject}（{names}），最后一次编辑后未记录到真实测试/校验命令。请重验最终版，再声明完成或测试通过。"
+            )
+    if live_block_kind == "suppressed":
+        sys.stderr.write("[Rottie] repeated Stop decision suppressed; verification remains unresolved.\n")
+    if live_block_kind == "suppressed" or mode == "observe":
+        failures.clear()
 
     if failures:
         reason = "[出门硬验收拦截] 检测到未闭环硬伤，请修复后再收工：\n- " + "\n- ".join(failures)
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         try:
             append_nonblocking_audit(
                 "STOP_GATE_BLOCK",
                 "BLOCK",
-                {"failures": [f[:160] for f in failures[:4]]},
+                {"count": len(failures), "reason": live_block_kind or "evidence", "elapsed_ms": elapsed_ms},
                 rule_id="STOP_GATE_BLOCK",
                 host=protocol,
                 session_id=extract_session_id(data) or None,
             )
         except Exception:
             pass
-        return emit_json(format_stop(protocol, True, reason))
+        _record_stop_metric()
+        return emit_json(format_stop(protocol, True, _with_badge(reason)))
 
+    def _is_core_script_path(path_obj: Path) -> bool:
+        norm = str(path_obj).replace("\\", "/").lower()
+        return path_obj.suffix.lower() in {".py", ".ps1", ".sh"} and any(
+            seg in norm for seg in ("/scripts/", "/tools/agent-guardrails-kit/")
+        )
+
+    if is_delegate_turn:
+        try:
+            append_nonblocking_audit(
+                "DELEGATE_MODE_CONSUMED", "ALLOW",
+                {"host": protocol, "edited_code_count": len(edited_code)},
+                rule_id="DELEGATE_MODE_CONSUMED", host=protocol,
+                session_id=extract_session_id(data) or None,
+            )
+        except Exception:
+            pass
+    core_edited = [p for p in edited_code if _is_core_script_path(p)]
+    if core_edited:
+        try:
+            append_nonblocking_audit(
+                "CORE_SCRIPT_REDTEAM_REMINDER", "REMIND",
+                {"files": [p.name for p in core_edited[:5]], "workflow": "DeepSeek redteam -> Codex final review"},
+                rule_id="CORE_SCRIPT_REDTEAM_REMINDER", host=protocol,
+                session_id=extract_session_id(data) or None,
+            )
+        except Exception:
+            pass
+    _record_stop_metric()
     return emit_json({})
 
 

@@ -70,7 +70,7 @@ class TestPreToolUseZeroAllowAndRedTeam(unittest.TestCase):
         self.ov.write_text(
             json.dumps({
                 "extra_protected_roots": [str(self.upstream)],
-                "high_cost_patterns": ["comfy_batch_runner\\.py", "remote_lora_train\\.py"],
+                "high_cost_patterns": ["sample_batch_runner\\.py", "sample_training\\.py"],
                 "high_cost_endpoints": ["(?:127\\.0\\.0\\.1|localhost):8188/prompt\\b"],
             }),
             encoding="utf-8",
@@ -114,8 +114,8 @@ class TestPreToolUseZeroAllowAndRedTeam(unittest.TestCase):
 
     def test_benign_readonly_on_protected_and_high_cost_names(self) -> None:
         self.assertEqual(self._agy("run_command", {"CommandLine": "ls -la ~/.gemini/config/hooks 2>/dev/null"}), {"decision": "allow"})
-        self.assertEqual(self._agy("run_command", {"CommandLine": "rg comfy_batch_runner.py ."}), {"decision": "allow"})
-        self.assertEqual(self._agy("run_command", {"CommandLine": "cat remote_lora_train.py"}), {"decision": "allow"})
+        self.assertEqual(self._agy("run_command", {"CommandLine": "rg sample_batch_runner.py ."}), {"decision": "allow"})
+        self.assertEqual(self._agy("run_command", {"CommandLine": "cat sample_training.py"}), {"decision": "allow"})
         # Reading protected config in seg 1 and writing workspace diag in seg 2 MUST NOT false-block!
         self.assertEqual(
             self._agy("run_command", {"CommandLine": f"Get-Content ~/.gemini/config/AGENTS.md | Out-File {self.work / 'diag.txt'}"}),
@@ -216,7 +216,7 @@ class TestPreToolUseZeroAllowAndRedTeam(unittest.TestCase):
     def test_high_cost_execution_and_endpoint_post_require_confirmation_even_with_receipt(self) -> None:
         rev_dir = self.tmp / "state" / "blind_reviews"
         rev_dir.mkdir(parents=True, exist_ok=True)
-        target_script = self.tmp / "comfy_batch_runner.py"
+        target_script = self.tmp / "sample_batch_runner.py"
         target_script.write_text("print('hi')\n", encoding="utf-8")
         (rev_dir / "latest.json").write_text(
             json.dumps({
@@ -235,7 +235,7 @@ class TestPreToolUseZeroAllowAndRedTeam(unittest.TestCase):
         self.assertIn("仅供参考", out1.get("reason", ""))
         out2 = self._agy("run_command", {"CommandLine": "curl -X POST http://127.0.0.1:8188/prompt -d '{}'"})
         self.assertEqual(out2.get("decision"), "force_ask")
-        out3 = self._agy("run_command", {"CommandLine": "python comfy_batch_runner.py --dry-run && python comfy_batch_runner.py"})
+        out3 = self._agy("run_command", {"CommandLine": "python sample_batch_runner.py --dry-run && python sample_batch_runner.py"})
         self.assertEqual(out3.get("decision"), "force_ask")
 
     # --- P0-9: Expanded destructive git & fs matrix ---
@@ -322,7 +322,11 @@ class TestStopGateAndLedger(unittest.TestCase):
                 "executionNum": 0,
                 "last_assistant_message": "已修复 ok.py，全部搞定。",
             }, env)
-            self.assertEqual(res_gs.get("decision"), "continue")
+            self.assertEqual(res_gs, {})  # identical evidence cannot cause a Stop loop
+            from guardrails.ledger import summarize_turn_v3
+            live = summarize_turn_v3({"conversationId": conv}, explicit_host="antigravity", root=tmp / "state")
+            self.assertFalse(live["verified_after_code_edit"])
+            self.assertEqual(live["code_gate_retries"], 1)
 
             # After a genuine verification cmd (unittest), Stop allows cleanly
             run_hook(HOOKS_DIR / "post_tool_ledger.py", {
@@ -451,7 +455,7 @@ class TestCodexBlindReviewRegressions(unittest.TestCase):
     def test_windows_unc_extended_prefix_stays_absolute(self) -> None:
         from guardrails.path_guard import strip_extended_prefix
         self.assertEqual(strip_extended_prefix(r"\\?\UNC\server\share\file.txt"), r"\\server\share\file.txt")
-        self.assertEqual(strip_extended_prefix(r"\\?\C:\Users\demo\file.txt"), r"C:\Users\demo\file.txt")
+        self.assertEqual(strip_extended_prefix(r"\\?\C:\sample\demo\file.txt"), r"C:\sample\demo\file.txt")
 
     def test_parent_directory_delete_and_git_config_hooks_path_hard_denied(self) -> None:
         with tempfile.TemporaryDirectory() as td:

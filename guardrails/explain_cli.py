@@ -64,6 +64,8 @@ def _map_host_decision(host: str, decision: str, reason: str) -> str:
         return "{}"
     if "decision" in wire and isinstance(wire["decision"], str) and wire["decision"]:
         return wire["decision"]
+    if "permission" in wire and isinstance(wire["permission"], str) and wire["permission"]:
+        return wire["permission"]
     hso = wire.get("hookSpecificOutput")
     if (
         isinstance(hso, dict)

@@ -22,10 +22,11 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import state_root
 from .db import connect, immediate_tx, now_ms
+from .sanitizer import OFFLINE_NO_TOOLS_RE, RESEARCH_CLAUSE_SPLIT_RE, PromptViews, prompt_views
 
 PROFILE_TTL_MS = 30 * 24 * 3600 * 1000
 RESEND_WINDOW_MS = 180 * 1000
@@ -78,14 +79,6 @@ PAUSE_BRAKE_RE = re.compile(
     re.I,
 )
 
-OFFLINE_NO_TOOLS_RE = re.compile(
-    r"(?:禁止|不要|别|不用|无需|不必|严禁|不准)(?:再)?(?:调用|使用|跑)?(?:任何)?(?:外部)?(?:工具|联网|搜索|检索|读文件|查社区|去\s*github|看社区)"
-    r"|只看本地|仅基于(?:下文|附件|所给|提供)|直接基于(?:下文|附件|上面)"
-    r"|\b(?:do\s+not|don't|never)\s+(?:call|use|run)\s+(?:any\s+)?(?:tools?|web\s+search|files?)\b"
-    r"|\b(?:no\s+tools?|no\s+web\s+search|offline\s+only)\b",
-    re.I,
-)
-
 # Universal Domain-Agnostic 4-Dimension Fixed-Point Signals
 D1_HIGH_RE = re.compile(
     r"(?:从零(?:搭|建|写|设计)|从头(?:捋|理|写|做)|整体(?:重构|重做|改造|优化|设计|规划)|推倒重做|连根拔(?:掉|除)|彻底根治)"
@@ -135,65 +128,111 @@ N1_NARROW_RE = re.compile(
 )
 
 # Universal Deep Research Trigger (Tech + Non-Tech Content/Meme/Primary Quotes/Case Studies)
+# Kept for compatibility with older consumers. Never used by the gate.
 MIN_SEARCHES_BY_LEVEL: dict[int, int] = {0: 0, 1: 2, 2: 3}
 
 NO_RESEARCH_VETO_RE = re.compile(
-    r"(?:随便问问|不用深搜|不用搜索|无需搜索|不必搜索|不用查|只查(?:字面|词义|一下意思)|只看本地"
+    r"(?:随便问问|(?:你)?确定(?:要|需要)(?:去)?调研吗|不是(?:真的)?(?:让|要)你(?:去)?调研"
+    r"|(?:不|不用|不要|不必|无需|不需要|别)(?:再|去)?(?:调研|深搜|查|搜)|只查(?:字面|词义|一下意思)|只看本地"
     r"|\b(?:quick\s+literal\s+check|no\s+deep\s+research|skip\s+research)\b)",
     re.I,
 )
-META_GATE_CLAUSE_RE = re.compile(
-    r"(?:(?:深度|浅层|通用)?调研(?:门禁|规则|阈值|次数|拦截|收紧|放宽|俩次|两次|三次|够不够|够吗)"
-    r"|浅层调研拦截|UNIVERSAL_RESEARCH_GUARD|COMMUNITY_RESEARCH_GUARD|USER_PAUSE_BRAKE"
-    r"|(?:护栏|门禁|钩子)[^，,。！？；;\n]{0,16}(?:深度调研|浅搜|够吗|够不够|收紧|放宽|误拦|触发|升级))",
-    re.I,
-)
-CLAUSE_SPLIT_RE = re.compile(r"(?:[。！？；;\n]+|(?<=\S)\.(?=\s|$))")
 SCORE_CLAUSE_SPLIT_RE = re.compile(r"(?:[。！？；;\n]+|(?<=\S)\.(?=\s|$)|[，,]+)")
-RESEARCH_CLAUSE_SPLIT_RE = re.compile(
-    r"(?:[。！？；;\n]+|(?<=\S)\.(?=\s|$)"
-    r"|[，,]+(?=\s*(?:另外|同时|顺便|附带|但是?|不过|而|并且|以及|然后|第[一二三四五六七八九十\d]+[项步部分点条章节段个]|[1-9][.、)]|also|however|meanwhile|part\s+\d+|item\s+\d+)))",
-    re.I,
-)
-_LOCAL_OFFLINE_SCOPE_RE = re.compile(
-    r"(?:第[一二三四五六七八九十\d]+[项步部分点条章节段个]|(?:这|该|某|上|下|前|后|另)一?(?:部分|项|步|段|节|个|块|处)"
-    r"|局部|仅针对|只针对|其中(?:一|第)"
-    r"|\b(?:for\s+the\s+\w+\s+(?:part|portion|section)|part\s+\d+|section\s+\d+|item\s+\d+|for\s+this\s+part)\b)",
-    re.I,
-)
-_GLOBAL_OFFLINE_SCOPE_RE = re.compile(
-    r"(?:本轮|全程|本次|整体|所有|全部|整篇|全篇|全过程"
-    r"|\b(?:entire\s+turn|this\s+turn|globally|for\s+all\s+parts|whole\s+task)\b)",
-    re.I,
-)
 DEEP_RESEARCH_LEVEL2_RE = re.compile(
-    r"(?:扒透|彻底(?:调研|深挖|查证)|深度(?:调研|对比|选型|拆解)|技术选型|方案选型|找一手原话|一手原话|最高标准"
+    r"(?:扒透|彻底(?:调研|深挖|查证)|深度(?:调研|对比|选型|拆解)|技术选型|方案选型|找一手原话|一手原话"
     r"|没搜透|搜得不够|搜的应该够多了|再深挖|再搜索下|别拿套话凑数|交叉印证"
     r"|\b(?:deep\s+research|dig\s+deeper|cross-check\s+sources|exhaustive\s+research|verbatim\s+primary\s+quotes)\b)",
     re.I,
 )
-DEEP_RESEARCH_PUSH_RE = re.compile(
-    r"(?:再(?:搜(?:索)?|查|深挖)|没搜透|搜得不够|搜的应该够多了|深(?:度)?(?:调研|搜(?:索)?|挖|扒)|扒透|查(?:一手|原话|原帖|出处|来源|实测|翻车))"
-    r"|\b(?:deep\s+research|dig\s+deeper|find\s+primary\s+(?:sources|quotes)|cross-check\s+sources)\b",
+_RESEARCH_EN_RE = re.compile(
+    r"\b(?:deep\s+research|dig\s+deeper|cross-check\s+sources|exhaustive\s+research|find\s+primary\s+(?:sources|quotes)"
+    r"|research\s+(?:on|about|into)|search\s+(?:the\s+)?(?:web|online|github|docs?)|look\s+up\s+(?:online|docs?|github))\b",
     re.I,
 )
-DEEP_RESEARCH_TOPIC_RE = re.compile(
-    r"(?:(?:搜(?:一下|索)?|调研|查(?:找|证)?|盘点|对比|找(?:一下)?|扒(?:一扒|一下)?).{0,18}"
-    r"(?:梗|热梗|名场面|原话|语录|出处|来源|案例|口碑|评测|实测|翻车|踩坑|替代|对比|方案|做法|经验|社区|github|开源|B站|知乎|贴吧|小红书|reddit|论文|文档|资料|最佳实践))"
-    r"|(?:(?:github|社区|开源|B站|知乎|贴吧|reddit).{0,12}(?:怎么(?:做|解决|处理|看|选)|推荐|最新|高星|实测|评价|原话|梗))",
-    re.I,
+_RESEARCH_LOCAL_TASK_RE = re.compile(
+    r"(?:(?:查|看|核对)(?:一?下)?(?:这个)?(?:文件|日志|回执|账本)(?:里|中|$)|(?:本地|本机|(?:本|当前|这个)(?:仓库|项目))(?:的)?(?:源码|代码|实现|规则|文档|配置|日志|文件|记录|目录|脚本)"
+    r"|(?:本地|本机)(?:任务|回执|账本|记录|文件|目录|配置|草稿|进度|日志)"
+    r"|任务(?:回执|进度|状态|列表|摘要|账本|记录)|工作台|白板(?:占用)?|做到哪(?:一步|里|儿)?|进展如何)"
 )
+_RESEARCH_SOURCE_RE = re.compile(r"(?:垂直站点?|专业论坛|同行社区|社区|github|开源界?|B站|知乎|贴吧|小红书|reddit)", re.I)
+_RESEARCH_WEB_RE = re.compile(r"(?:上网|联网|在线)")
+_EXTERNAL_TASK = re.compile(
+    r"(?:对比|比较|评估).{0,48}(?:外部|开源|主流|第三方).{0,12}(?:方案|产品|服务|工具|框架|数据库)"
+    r"|外部方案(?:对比|比较|选型)|(?:查|搜|找|检索|收集|整理|汇总|看看|对比|根据|基于).{0,10}近\s*\d+(?:\s*[-–—~至到]\s*\d+)?\s*天.{0,16}(?:资料|文档|实测|发布|案例|动态|资讯|社区|框架)"
+)
+# Identify the noun use of 调研 locally, independent of sentence openings.
+# A new subject or degree adverb starts a comment. A 的-complement and
+# other target nouns stay attached to the lookup verb.
+RESEARCH_TOPIC_RE = re.compile(
+    r"(?:把|对(?:于)?|关于)\s*调研"
+    r"|调研\s*[这那]一?(?:[个块项]|部分|功能|模块)"
+    r"(?=(?:功能|模块|提醒|选项)?\s*(?:[我咱你他她](?!们?的)|[很太挺更还也都](?!\w{0,6}的\w)))"
+)
+_ASK = re.compile(
+    r"(?:请|帮我|帮忙|麻烦|另外|同时|然后|再|顺便|我想|要求|进行|先)\s*(?:做|去)?(?:深度)?调研"
+    r"|^调研\s+[a-zA-Z][\w.-]*\s*$|(?:请|做|进行)(?:技术|方案)选型|(?:^|做|并)深度调研|彻底调研|再深挖|没搜透|扒透"
+)
+_LOOKUP = re.compile(r"核实|查证|核对|查询|查找|检索|搜|查|看看|对比|深挖|调研")
+_PUBLIC = re.compile(
+    r"天气|(?:热|相关的)梗|避坑[帖贴]|一手原话"
+    r"|最新(?:的)?(?:小?版本?|公告|报价|新闻|资料|文档|评测|消息|行情|政策|发布)"
+)
+_META = re.compile(
+    r"(?:调研|选型|research).{0,8}(?:提醒|提示|门禁|钩子|规则|次数|触发|误判|报告|够吗|reminder)"
+    r"|(?:示例|例句|举例|用例|文案)[：:]|(?:提醒|提示|建议|询问)(?:的)?(?:文案|内容|让?用户|大家|使用者|对方|模型|助手)"
+    r"|(?:单测|用例|验收|触发).{0,40}(?:调研|蓝狗|选型|外部方案)"
+    r"|(?:调研|选型|外部方案).{0,64}(?:单测|用例|验收|触发)"
+    r"|(?:二选一|二合一|文案|选项|按钮).{0,20}(?:调研|上网|联网)", re.I,
+)
+_COMPARISON = re.compile(r"(?:哪个|哪种|哪款|怎么选|如何选|更稳|更好|有啥.{0,4}坑)")
+_RECENT = re.compile(r"最近|近期|现在|今年|最新|20\d\d\s*年|近\s*\d+\s*天")
 
 
-def format_research_discipline_msg(level: int) -> str:
-    min_n = MIN_SEARCHES_BY_LEVEL.get(level, 2)
-    tier_lbl = "重度深度调研门禁（Level 2，换皮重复词不计数）" if level >= 2 else "通用深度调研门禁（Level 1）"
-    return (
-        f"[UNIVERSAL_RESEARCH_GUARD] 本轮已激活{tier_lbl}（跨领域，目标有效独立检索≥{min_n}次；不足时出门门禁将强阻断 1 次并记入账本）：\n"
-        "1. 首轮必须用「纯净中性核心词」（仅用户核心实体 + 中性词如 原话/出处/梗/案例/实测/Issues），严禁把 AI 脑补猜测的细节词塞进首轮搜索框带偏结果；\n"
-        "2. 后续检索必须按首轮真实一手结果换全新角度深挖原文、反查踩坑/反例与出处（近重复换皮词会被去重不计数）；\n"
-        "3. 查无可靠一手出处时直说未查到，严禁拿套话凑数或编造原话。"
-    )
+def _research_intent(view: PromptViews, clean: str) -> tuple[int, bool]:
+    """Depth and explicit request are independent. No cross-task keyword pooling."""
+    level = 0
+    explicit = False
+    # When a local restriction exists only its unrestricted siblings may request research.
+    source = "\n".join(view.allowed_parts) if view.offline else clean
+    for sentence in RESEARCH_CLAUSE_SPLIT_RE.split(_strip_leading_slash_cmd(source)):
+        if not sentence.strip() or FUTURE_PLAN_CLAUSE_RE.search(sentence):
+            continue
+        for clause in re.split(r"[，,]|(?=另外请|同时请|顺便请)", sentence):
+            c = clause.strip()
+            if not c or NO_RESEARCH_VETO_RE.search(c):
+                continue
+            # Mask just the topic, preserving separate requests and word boundaries.
+            c = RESEARCH_TOPIC_RE.sub(" ", c).strip()
+            if not c:
+                continue
+            ask = _ASK.search(c)
+            if re.search(r"翻译|译成|(?:需不需要|要不要|是否|需要)调研(?:吗|呢)?$|调研报告", c):
+                continue
+            if _META.search(c) and not (ask and re.match(r"(?:请|帮我|我想|麻烦)", ask[0])
+                                        and c[ask.end():].strip()):
+                continue
+            web = _RESEARCH_WEB_RE.search(c) or _RESEARCH_SOURCE_RE.search(c)
+            if not web and (_RESEARCH_LOCAL_TASK_RE.search(c) or
+                            re.search(r"本机|本仓库|当前仓库|本地(?:源码|代码|配置|文件|日志)", c)):
+                continue
+            if re.search(r"(?:搜索|检索|查找|查询)(?:框|栏|按钮|页面|功能|接口|组件|结果页)", c) and not ask:
+                continue
+            public = web or _PUBLIC.search(c) or (view.external and re.search(r"官网|外部网址|官方", c))
+            requested = (ask or _RESEARCH_EN_RE.search(c) or _EXTERNAL_TASK.search(c)
+                         or (_LOOKUP.search(c) and public))
+            if requested:
+                level = max(level, 2 if DEEP_RESEARCH_LEVEL2_RE.search(c) else 1)
+                explicit = True
+            elif (_RECENT.search(c) and _COMPARISON.search(c)
+                  and re.search(r"方案|开源|框架|产品|工具|版本|模型", c)):
+                level = max(level, 1)
+    return level, explicit
+
+
+def format_research_discipline_msg(level: int, host: str = "") -> str:
+    depth = "交叉核对独立来源" if level >= 2 else "优先核对一手来源"
+    return (f"[UNIVERSAL_RESEARCH_GUARD] {depth}，从纯净中性核心词开始。"
+            "按用户要求核实时间和出处；证据不足时说明缺口，不为次数凑检索。")
 
 
 RESEARCH_DISCIPLINE_MSG = format_research_discipline_msg(1)
@@ -210,42 +249,9 @@ def _strip_leading_slash_cmd(text: str) -> str:
 
 
 def evaluate_research_level(clean_text: str, task_tier: str = "T0") -> int:
-    """Clause-aware 5-step deterministic funnel returning 0 (exempt), 1 (>=2), or 2 (>=3)."""
-    if not clean_text:
-        return 0
-    if clean_text.startswith("/"):
-        clean_text = _strip_leading_slash_cmd(clean_text)
-    if not clean_text or EXACT_ACK_RE.fullmatch(clean_text):
-        return 0
-    # Clause-level offline/veto, future-plan & meta-discussion filtering:
-    # Global offline prohibition overrides the entire turn; scoped local offline only skips its own clause!
-    kept_clauses: list[str] = []
-    for clause in RESEARCH_CLAUSE_SPLIT_RE.split(clean_text):
-        c = clause.strip()
-        if not c:
-            continue
-        if OFFLINE_NO_TOOLS_RE.search(c):
-            if _GLOBAL_OFFLINE_SCOPE_RE.search(c) or not _LOCAL_OFFLINE_SCOPE_RE.search(c):
-                return 0
-            continue
-        if NO_RESEARCH_VETO_RE.search(c) or FUTURE_PLAN_CLAUSE_RE.search(c):
-            continue
-        if META_GATE_CLAUSE_RE.search(c):
-            rem = re.sub(r"\s+", " ", META_GATE_CLAUSE_RE.sub(" ", c)).strip()
-            if rem and (DEEP_RESEARCH_LEVEL2_RE.search(rem) or DEEP_RESEARCH_TOPIC_RE.search(rem)):
-                kept_clauses.append(rem)
-            continue
-        kept_clauses.append(c)
-    eval_text = " ".join(kept_clauses).strip()
-    if not eval_text:
-        return 0
-    l2_hit = bool(DEEP_RESEARCH_LEVEL2_RE.search(eval_text))
-    l1_hit = bool(DEEP_RESEARCH_PUSH_RE.search(eval_text) or DEEP_RESEARCH_TOPIC_RE.search(eval_text))
-    if not (l1_hit or l2_hit):
-        return 0
-    if l2_hit or task_tier == "T3":
-        return 2
-    return 1
+    view = prompt_views(clean_text)
+    return _research_intent(view, strip_noise(view.instruction))[0]
+
 
 PAUSE_BRAKE_MSG = (
     "[USER_PAUSE_BRAKE] 检测到用户明确喊停/要求先听规划（已同步冻结本轮高成本临时通行证）："
@@ -494,7 +500,28 @@ def resolve_host_binary(host: str) -> Path | None:
     if host == "claude_code":
         found = shutil.which("claude")
         return Path(found) if found else None
+    if host == "cursor":
+        found = shutil.which("cursor")
+        return Path(found) if found else None
     return None
+
+
+def codex_hooks_config_path(hook_file: Path) -> Path | None:
+    """Use the doctor's inventory, never a guessed account or the first room."""
+    explicit = os.environ.get("CODEX_HOME", "").strip()
+    installer = Path(hook_file).absolute().parent
+    if not explicit and installer.name != "guardrails-kit":
+        return None
+    try:
+        from .doctor import _hook_sync
+        inventory = _hook_sync()
+        rooms = inventory.resolve_hook_homes()
+        room = rooms[0] if explicit and len(rooms) == 1 else installer.parent.parent
+        if room not in rooms or (not explicit and installer != room / "hooks/guardrails-kit"):
+            return None
+        return inventory.assert_safe_path(room / "hooks.json")
+    except (ImportError, AttributeError, OSError, ValueError):
+        return None
 
 
 def validate_probe_profile_entry(
@@ -634,8 +661,10 @@ def evaluate_complexity_and_research(
     data: dict[str, Any],
     on_severe_mismatch: str = "warn_only",
     custom_model_tiers: dict[str, str] | None = None,
-    hooks_config_path: Path | None = None,
+    hooks_config_path: Path | None | Callable[[], Path | None] = None,
     root: Path | None = None,
+    view: PromptViews | None = None,
+    clean: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate prompt complexity, deep-research requirement, and pause brake.
 
@@ -658,6 +687,7 @@ def evaluate_complexity_and_research(
         "user_card": "",
         "model_notices": [],
         "research_required": False,
+        "research_explicit": False,
         "research_level": 0,
         "session_paused": False,
         "score": 0,
@@ -674,13 +704,14 @@ def evaluate_complexity_and_research(
     subagent = is_subagent_call(data)
     headless = is_headless_automation()
     # Evaluate safety pause brake on full un-truncated instruction text BEFORE slash/noise stripping!
-    untrimmed_no_code = QUOTE_LINE_RE.sub(" ", XML_LOG_RE.sub(" ", FENCED_BLOCK_RE.sub(" ", raw_prompt)))
-    paused = bool(PAUSE_BRAKE_RE.search(untrimmed_no_code))
+    view = view or prompt_views(raw_prompt)
+    instruction = view.instruction
+    paused = bool(PAUSE_BRAKE_RE.search(view.safety))
     result["session_paused"] = paused
     if paused:
         result["model_notices"].append(PAUSE_BRAKE_MSG)
 
-    clean_text = strip_noise(raw_prompt)
+    clean_text = strip_noise(instruction) if clean is None else clean
     if clean_text.startswith("/"):
         clean_text = _strip_leading_slash_cmd(clean_text)
     if not clean_text or EXACT_ACK_RE.fullmatch(clean_text):
@@ -691,11 +722,12 @@ def evaluate_complexity_and_research(
     result["task_tier"] = task_tier
 
     # Universal deep research trigger (tiered Level 0/1/2 with meta-discussion local ablation!)
-    res_level = evaluate_research_level(clean_text, task_tier=task_tier)
+    res_level, result["research_explicit"] = _research_intent(view, clean_text)
     result["research_level"] = res_level
     if res_level > 0:
         result["research_required"] = True
-        result["model_notices"].append(format_research_discipline_msg(res_level))
+        if result["research_explicit"]:
+            result["model_notices"].append(format_research_discipline_msg(res_level, host))
 
     # Subagents & headless calls never get model-mismatch blocks/nags
     if subagent or headless:
@@ -733,6 +765,9 @@ def evaluate_complexity_and_research(
     now_ts = now_ms()
     raw_surface = str(data.get("launch_surface") or os.environ.get("AGY_LAUNCH_SURFACE") or "").strip().lower()
     surface = raw_surface or "unknown"
+    # Inventory resolution can load a full installer. Only mismatches consume it.
+    if callable(hooks_config_path):
+        hooks_config_path = hooks_config_path()
     prof = load_valid_probe_profile(host, hooks_config_path=hooks_config_path, root=root)
 
     surface_block_ok = False

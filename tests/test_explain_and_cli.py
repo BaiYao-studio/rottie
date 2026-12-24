@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Comprehensive stdlib unittest suite for `guardrails.explain_cli` and `guardrails.cli` (v3.3.0)."""
+"""Comprehensive stdlib unittest suite for `guardrails.explain_cli` and `guardrails.cli` (v3.4.0)."""
 from __future__ import annotations
 
 import hashlib
@@ -1203,7 +1203,7 @@ class TestKitCliInstallerAndPackaging(unittest.TestCase):
     def test_cli_version_and_explain_forwarding(self) -> None:
         r_ver = _run_py_isolated(KIT_ROOT / "guardrails" / "cli.py", ["version"])
         self.assertEqual(r_ver.returncode, 0)
-        self.assertEqual(r_ver.stdout.strip(), "rottie 3.3.0")
+        self.assertEqual(r_ver.stdout.strip(), "rottie 3.4.0")
 
         with tempfile.TemporaryDirectory() as td:
             r_exp = _run_py_isolated(
@@ -1225,13 +1225,13 @@ class TestKitCliInstallerAndPackaging(unittest.TestCase):
             import tomllib  # Python 3.11+
         except ImportError:
             self.assertIn('name = "rottie"', raw)
-            self.assertIn('version = "3.3.0"', raw)
+            self.assertIn('version = "3.4.0"', raw)
             self.assertIn("dependencies = []", raw)
             return
         parsed = tomllib.loads(raw)
         proj = parsed["project"]
         self.assertEqual(proj["name"], "rottie")
-        self.assertEqual(proj["version"], "3.3.0")
+        self.assertEqual(proj["version"], "3.4.0")
         self.assertEqual(proj["dependencies"], [])
         self.assertEqual(proj["requires-python"], ">=3.10")
         scripts = proj["scripts"]

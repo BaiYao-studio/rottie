@@ -318,6 +318,8 @@ def get_trusted_hook_roots(*, allow_dev_env: bool = True) -> list[Path]:
         home / ".gemini" / "config" / "hooks" / "guardrails-kit",
         home / ".claude" / "hooks",
         home / ".claude" / "hooks" / "guardrails-kit",
+        home / ".cursor" / "hooks",
+        home / ".cursor" / "hooks" / "guardrails-kit",
         codex_home / "hooks",
         codex_home / "hooks" / "guardrails-kit",
     ]
@@ -735,6 +737,10 @@ def _default_roots() -> tuple[list[Path], list[Path], list[re.Pattern[str]]]:
         home / ".claude" / "hooks",
         home / ".claude" / "CLAUDE.md",
         home / ".claude" / "rules",
+        # Cursor trust entrypoints
+        home / ".cursor" / "hooks.json",
+        home / ".cursor" / "hooks",
+        home / ".cursor" / "rules",
         # Global .agents trust entrypoints
         home / ".agents" / "hooks",
         home / ".agents" / "hooks.json",
@@ -803,6 +809,8 @@ NEVER_UNLOCK_CONFIG_REGEXES: tuple[re.Pattern[str], ...] = (
     # Claude Code global & workspace
     re.compile(rf"{_START}\.claude\.json{_END}", re.I),
     re.compile(rf"{_START}\.claude{_SEG_END}", re.I),
+    # Cursor global & workspace
+    re.compile(rf"{_START}\.cursor/(?:hooks(?:/|\.json)?|rules{_SEG_END}|mcp\.json{_END})", re.I),
     re.compile(rf"{_START}\.mcp\.json{_END}", re.I),
     # Workspace & parent auto-loaded instruction docs across all 3 hosts
     re.compile(rf"{_START}(?:AGENTS(?:\.override)?\.md|CLAUDE(?:\.local)?\.md|GEMINI\.md){_END}", re.I),
@@ -834,6 +842,9 @@ TRUST_DIR_MARKERS = (
     ".agents/GEMINI.md",
     ".codex",
     ".claude",
+    ".cursor/hooks",
+    ".cursor/hooks.json",
+    ".cursor/rules",
     ".mcp.json",
     "AGENTS.md",
     "AGENTS.override.md",
@@ -847,6 +858,7 @@ _DIRECT_PARENT_TRUST_MARKERS: dict[str, tuple[str, ...]] = {
     ".git": ("config", "HEAD", "hooks"),
     ".agents": ("hooks", "hooks.json", "mcp_config.json", "rules", "AGENTS.md", "GEMINI.md"),
     ".gemini": ("config", "hooks", "GEMINI.md", "AGENTS.md", "settings.json", "antigravity-cli/settings.json"),
+    ".cursor": ("hooks", "hooks.json", "rules", "mcp.json"),
 }
 
 

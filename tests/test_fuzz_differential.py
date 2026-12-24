@@ -111,7 +111,7 @@ class TestParserDifferentialFuzzing(unittest.TestCase):
             "python -m unittest discover -s tests",
             "python -m py_compile app.py",
             "npm test",
-            "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync-ai-kit.ps1",
+            "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-guardrails.ps1",
         ]
         for vc in valid_cmds:
             self.assertTrue(
@@ -182,9 +182,9 @@ class TestParserDifferentialFuzzing(unittest.TestCase):
         # Dry-run git push and readonly PowerShell inspection MUST stay neutral (green zone!)
         must_allow = [
             "git push --dry-run origin main",
-            'Select-String -LiteralPath "E:\\work\\notes.md" -Pattern "test"',
-            'Get-FileHash -Path "D:\\repo\\README.md" -Algorithm SHA256',
-            'Get-Item "D:\\repo\\docs\\index.html"',
+            'Select-String -LiteralPath "C:\\sample\\notes.md" -Pattern "test"',
+            'Get-FileHash -Path "C:\\sample\\README.md" -Algorithm SHA256',
+            'Get-Item "C:\\sample\\docs\\index.html"',
         ]
         for cmd in must_allow:
             lvl, _ = classify_command(cmd, "", cfg, ())

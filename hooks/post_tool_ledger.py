@@ -13,6 +13,7 @@ import json
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 
 
@@ -105,6 +106,8 @@ def _preimport_verify_trusted_root(script_file: str) -> Path:
         home / ".gemini" / "config" / "hooks" / "guardrails-kit",
         home / ".claude" / "hooks",
         home / ".claude" / "hooks" / "guardrails-kit",
+        home / ".cursor" / "hooks",
+        home / ".cursor" / "hooks" / "guardrails-kit",
         codex_home / "hooks",
         codex_home / "hooks" / "guardrails-kit",
         home / ".codex" / "hooks",
@@ -131,26 +134,60 @@ try:
     _PKG_ROOT = _preimport_verify_trusted_root(__file__)
 except Exception as _trust_exc:
     _msg = f"[UNTRUSTED_HOOK_ROOT] 拒绝在非受信任目录或含重解析点路径加载 Hook（{_trust_exc}）。"
-    sys.stderr.write(_msg + "\n")
-    sys.stdout.write(json.dumps({"decision": "deny", "reason": _msg}, ensure_ascii=False, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+    sys.stderr.buffer.write((_msg + "\n").encode("utf-8", "backslashreplace"))
+    sys.stdout.buffer.write((json.dumps({"decision": "deny", "reason": _msg}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "backslashreplace"))
+    sys.stdout.buffer.flush()
     raise SystemExit(2)
 
 if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
+from guardrails.db import record_hook_metric_nonblocking  # noqa: E402
 from guardrails.ledger import record_post_tool  # noqa: E402
-from guardrails.protocol import emit_json, parse_explicit_host, read_stdin_json  # noqa: E402
+from guardrails.protocol import detect_protocol, emit_json, parse_explicit_host, read_stdin_json  # noqa: E402
 
 
 def main() -> int:
+    t0 = time.perf_counter()
     explicit_host = parse_explicit_host()
+    protocol = explicit_host or "antigravity"
+    out_obj: dict = {}
     try:
         data, _ = read_stdin_json()
+        protocol = detect_protocol(data, explicit_host)
         record_post_tool(data, explicit_host=explicit_host)
+        if protocol != "antigravity":
+            try:
+                from guardrails.protocol import extract_tool_call, extract_write_paths
+
+                _tname, _tinp, _tcwd = extract_tool_call(data)
+                _written = extract_write_paths(_tname, _tinp, _tcwd) or []
+                _core = [
+                    Path(w).name for w in _written
+                    if Path(w).suffix.lower() in {".py", ".ps1", ".sh"}
+                    and any(seg in str(w).replace("\\", "/").lower()
+                            for seg in ("/scripts/", "/tools/agent-guardrails-kit/"))
+                ]
+                if _core:
+                    _rem = (f"[REDTEAM_REVIEW_REMINDER] 检测到核心脚本变更（{'、'.join(_core[:3])}），"
+                            "完工前请先走 DeepSeek 红队初筛（ds-flash）-> 终审复核与回退实测。")
+                    if not out_obj:
+                        raw_ev = str(data.get("hook_event_name") or data.get("hookEventName") or "PostToolUse").strip() or "PostToolUse"
+                        out_obj = {"agent_message": _rem} if protocol == "cursor" else {"hookSpecificOutput": {"hookEventName": raw_ev, "additionalContext": _rem}}
+                    elif isinstance(out_obj.get("hookSpecificOutput"), dict) and isinstance(out_obj["hookSpecificOutput"].get("additionalContext"), str):
+                        out_obj["hookSpecificOutput"]["additionalContext"] += "\n" + _rem
+                    elif isinstance(out_obj.get("agent_message"), str):
+                        out_obj["agent_message"] += "\n" + _rem
+            except BaseException:
+                pass
     except Exception:
         pass
-    return emit_json({})
+    finally:
+        try:
+            record_hook_metric_nonblocking(protocol, "post_tool", int(round((time.perf_counter() - t0) * 1000)))
+        except Exception:
+            pass
+    return emit_json(out_obj)
 
 
 if __name__ == "__main__":

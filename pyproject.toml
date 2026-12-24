@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rottie"
-version = "3.3.0"
-description = "Rottie — local zero-dependency watchdog for AI coding assistants (Claude Code, Codex, Antigravity): stops fake tests, flattery-bluffing, rogue edits, and accidental damage."
+version = "3.4.0"
+description = "Local guardrails for AI coding assistants that flag missing files, catch unverified completion claims and help preserve approved edits in Antigravity, Codex, Claude Code and Cursor."
 readme = "README.md"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
@@ -68,6 +68,31 @@ exclude = [
 packages = ["guardrails"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"README.md" = "guardrails/_kit_data/README.md"
+"README_ZH.md" = "guardrails/_kit_data/README_ZH.md"
+"SECURITY.md" = "guardrails/_kit_data/SECURITY.md"
+"CHANGELOG.md" = "guardrails/_kit_data/CHANGELOG.md"
+"docs/setup.md" = "guardrails/_kit_data/docs/setup.md"
+"docs/setup_zh.md" = "guardrails/_kit_data/docs/setup_zh.md"
+"docs/architecture.md" = "guardrails/_kit_data/docs/architecture.md"
+"docs/architecture_zh.md" = "guardrails/_kit_data/docs/architecture_zh.md"
+"docs/release-whitelist-v3.4.md" = "guardrails/_kit_data/docs/release-whitelist-v3.4.md"
+".github/workflows/ci.yml" = "guardrails/_kit_data/.github/workflows/ci.yml"
+"tests/test_rottie_feedback.py" = "guardrails/_kit_data/tests/test_rottie_feedback.py"
+"pyproject.toml" = "guardrails/_kit_data/pyproject.toml"
+"docs/images/hero-en-dark.png" = "guardrails/_kit_data/docs/images/hero-en-dark.png"
+"docs/images/hero-en-light.png" = "guardrails/_kit_data/docs/images/hero-en-light.png"
+"docs/images/hero-zh-dark.png" = "guardrails/_kit_data/docs/images/hero-zh-dark.png"
+"docs/images/hero-zh-light.png" = "guardrails/_kit_data/docs/images/hero-zh-light.png"
+"docs/images/rottie-logo.jpg" = "guardrails/_kit_data/docs/images/rottie-logo.jpg"
+"docs/images/rottie-black.png" = "guardrails/_kit_data/docs/images/rottie-black.png"
+"docs/images/rottie-orange.png" = "guardrails/_kit_data/docs/images/rottie-orange.png"
+"docs/images/rottie-red.png" = "guardrails/_kit_data/docs/images/rottie-red.png"
+"docs/images/rottie-green.png" = "guardrails/_kit_data/docs/images/rottie-green.png"
+"docs/images/rottie-blue.png" = "guardrails/_kit_data/docs/images/rottie-blue.png"
+"INSTALL_FOR_AI.md" = "guardrails/_kit_data/INSTALL_FOR_AI.md"
+"INSTALL_FOR_AI_EN.md" = "guardrails/_kit_data/INSTALL_FOR_AI_EN.md"
+"llms.txt" = "guardrails/_kit_data/llms.txt"
 "hooks/anti_drift_hook.py" = "guardrails/_kit_data/hooks/anti_drift_hook.py"
 "hooks/self_protect_hook.py" = "guardrails/_kit_data/hooks/self_protect_hook.py"
 "hooks/post_tool_ledger.py" = "guardrails/_kit_data/hooks/post_tool_ledger.py"
@@ -86,6 +111,9 @@ packages = ["guardrails"]
 "scripts/blind-review.py" = "guardrails/_kit_data/scripts/blind-review.py"
 "skills/clean-handoff/SKILL.md" = "guardrails/_kit_data/skills/clean-handoff/SKILL.md"
 "skills/deep-research/SKILL.md" = "guardrails/_kit_data/skills/deep-research/SKILL.md"
+"skills/verify-harness/SKILL.md" = "guardrails/_kit_data/skills/verify-harness/SKILL.md"
+"skills/blast-radius/SKILL.md" = "guardrails/_kit_data/skills/blast-radius/SKILL.md"
+"skills/rule-hygiene/SKILL.md" = "guardrails/_kit_data/skills/rule-hygiene/SKILL.md"
 "templates/GLOBAL_RULES.md" = "guardrails/_kit_data/templates/GLOBAL_RULES.md"
 "templates/MULTI_MODEL_ROLES.md" = "guardrails/_kit_data/templates/MULTI_MODEL_ROLES.md"
 "LICENSE" = "guardrails/_kit_data/LICENSE"
@@ -97,9 +125,25 @@ include = [
   "/bin",
   "/probes",
   "/scripts",
-  "/skills",
+  "/skills/verify-harness/SKILL.md",
+  "/skills/blast-radius/SKILL.md",
+  "/skills/rule-hygiene/SKILL.md",
+  "/skills/clean-handoff/SKILL.md",
+  "/skills/deep-research/SKILL.md",
   "/templates",
   "/tests",
+  "/docs/images/hero-en-dark.png",
+  "/docs/images/hero-en-light.png",
+  "/docs/images/hero-zh-dark.png",
+  "/docs/images/hero-zh-light.png",
+  "/docs/images/rottie-logo.jpg",
+  "/docs/images/rottie-black.png",
+  "/docs/images/rottie-orange.png",
+  "/docs/images/rottie-red.png",
+  "/docs/images/rottie-green.png",
+  "/docs/images/rottie-blue.png",
+  "/docs/release-whitelist-v3.4.md",
+  "/.github/workflows/ci.yml",
   "/docs/index.html",
   "/docs/architecture.md",
   "/docs/architecture_zh.md",
@@ -111,6 +155,9 @@ include = [
   "/uninstall.sh",
   "/README.md",
   "/README_ZH.md",
+  "/INSTALL_FOR_AI.md",
+  "/INSTALL_FOR_AI_EN.md",
+  "/llms.txt",
   "/CHANGELOG.md",
   "/SECURITY.md",
   "/CONTRIBUTING.md",
@@ -121,10 +168,6 @@ exclude = [
   "/hooks/.state",
   "/hooks/.state/**",
   "/hooks/local_guard_overrides.json",
-  "/docs/images",
-  "/docs/images/**",
-  "/docs/assets",
-  "/docs/assets/**",
   "**/__pycache__",
   "**/*.bak",
   "**/*.bak-*",

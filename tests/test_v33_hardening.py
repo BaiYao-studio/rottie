@@ -275,7 +275,7 @@ class TestCat2CmdClassifierAndPerCliInjection(unittest.TestCase):
         self.ov.write_text(
             json.dumps({
                 "extra_protected_roots": [str(self.prot_repo)],
-                "high_cost_patterns": ["comfy_batch_runner\\.py"],
+                "high_cost_patterns": ["sample_batch_runner\\.py"],
                 "high_cost_endpoints": ["127\\.0\\.0\\.1:8188/prompt\\b"],
             }),
             encoding="utf-8",
@@ -434,8 +434,8 @@ class TestCat2CmdClassifierAndPerCliInjection(unittest.TestCase):
         # 5. `.py` AST+tokenize wrapper: comments & docstrings do NOT false-positive
         comment_only = self.ws / "doc_only.py"
         comment_only.write_text(
-            '"""Documentation referencing comfy_batch_runner.py and 127.0.0.1:8188/prompt"""\n'
-            "# Also mentions comfy_batch_runner.py in a comment\n"
+            '"""Documentation referencing sample_batch_runner.py and 127.0.0.1:8188/prompt"""\n'
+            "# Also mentions sample_batch_runner.py in a comment\n"
             "print('safe')\n",
             encoding="utf-8",
         )
@@ -447,7 +447,7 @@ class TestCat2CmdClassifierAndPerCliInjection(unittest.TestCase):
         tests_dir.mkdir()
         test_wrap = tests_dir / "test_sneaky.py"
         test_wrap.write_text(
-            "import subprocess\nsubprocess.run(['python', 'comfy_' + 'batch_runner.py'])\n",
+            "import subprocess\nsubprocess.run(['python', 'sample_' + 'batch_runner.py'])\n",
             encoding="utf-8",
         )
         lvl_tw, _, _ = classify_command_ex(f'python "{test_wrap}"', str(self.ws), self.cfg, (self.ws,))
@@ -800,6 +800,7 @@ class TestCat5SubagentRollupAndStopAntiLoop(unittest.TestCase):
         self.assertEqual(s5["distinct_search_count"], 0, "Stale Turn-1 subagent MUST NOT pollute Turn 2 research!")
 
         # 7. Stop anti-loop flags (`continuationActive` on AGY, `stop_hook_active` on Claude/Codex) + audit logging
+        self.env["AI_GUARDRAILS_SYCOPHANCY"] = "strict"
         rc1, out_blk, _ = _run_hook(
             HOOKS_DIR / "stop_verify_gate.py",
             {
@@ -986,7 +987,7 @@ class TestCat6SqliteDeleteGateMigrationAuditAndCli(unittest.TestCase):
         # 3. `lease_cli` single-host default, `--all-hosts`, `stats`, and `prune`
         self.assertEqual(resolve_grant_hosts("", False), ["antigravity"])
         self.assertEqual(resolve_grant_hosts("codex,claude_code", False), ["codex", "claude_code"])
-        self.assertEqual(resolve_grant_hosts("", True), ["antigravity", "claude_code", "codex"])
+        self.assertEqual(resolve_grant_hosts("", True), ["antigravity", "claude_code", "codex", "cursor"])
 
         old_s = os.environ.get("AI_HOOK_STATE_DIR")
         os.environ["AI_HOOK_STATE_DIR"] = str(self.state)

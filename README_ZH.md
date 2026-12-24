@@ -1,120 +1,126 @@
-# 🐶 Rottie（罗威纳）— 给 AI 装的本地看门狗
+[**English**](README.md) · 简体中文
 
-[![PyPI](https://img.shields.io/pypi/v/rottie.svg)](https://pypi.org/project/rottie/)
-[![Cross-Platform CI](https://github.com/BaiYao-studio/rottie/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
-[![在线试玩](https://img.shields.io/badge/在线试玩-30秒看狗拆台-FF3B30)](https://baiyao-studio.github.io/rottie/)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+# Rottie · 给 AI 的本地看门小队 · 3.4.0
 
-[English](README.md) | 简体中文
-
-> **光靠嘴劝 AI 别偷懒，就像让猫自己管小鱼干。**
-> **得请条看门狗盯着它——Rottie 就守在你电脑里，AI 敢偷懒、撒谎、乱动文件，它当场拦住。**
-
-支持 **Claude Code**、**Codex**、**Antigravity** · 纯本地免费跑 · 不联网、不多花一分钱 AI 额度。
+[![最新发布](https://img.shields.io/github/v/release/BaiYao-studio/rottie)](https://github.com/BaiYao-studio/rottie/releases)
+[![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![30 秒网页试玩](https://img.shields.io/badge/demo-30s-orange)](https://baiyao-studio.github.io/rottie/)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-zh.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-zh-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-zh-light.png">
-  <img alt="Rottie（罗威纳）— 给 AI 装的本地看门狗" src="docs/images/hero-zh.png">
+  <img src="docs/images/hero-zh-light.png" alt="Rottie 五只机械看门小狗：黑狗先看原件再答、橙狗保住核心要素、红狗交卷前真查验、绿狗卡壳给三条路、蓝狗先查资料模板" width="100%">
 </picture>
 
-> **▶ [30 秒在线试玩（浏览器直接体验）](https://baiyao-studio.github.io/rottie/)** — 亲眼看 Rottie 怎么把 AI 的小聪明一个个当场按住。
+**装在你电脑本地的五只看门小狗**——专盯 AI 聊天写活时最常犯的五种毛病：没看原件就顺口认错、只让改一处却把好东西全盖掉、没真检查就喊“全搞定”、原地死磕打转、凭老印象瞎编不看模板。纯本地运行，毫秒级提醒，抓到失效的本地链接或缺核验就当场拦回重做。
 
----
+**[▶ 30 秒互动宣传试玩页](https://baiyao-studio.github.io/rottie/)**　·　**[📋 一句话交给你的 AI 先安检再装](#一句话交给你的-ai-先安检再装)**　·　**[🧭 四道关卡与 v3.0→v3.4.0 演进](docs/architecture_zh.md)**
 
-## AI 最爱耍的 4 个花招，Rottie 怎么治？
+## 五只机械小狗，各自盯什么？
 
-| AI 的小聪明 | 🐶 Rottie 的治法 |
-| :--- | :--- |
-| **嘴上干完活**<br>东西改完了压根没检查（或把报错偷偷藏起来），笑眯眯喊“全搞定啦！” | **“证据呢？拿出来我闻闻。”**<br>没真验证过别想下班；顺手把拿报错装通过、瞎编电脑里不存在的文件这些小把戏当场戳穿。 |
-| **先滑跪再瞎编**<br>你随口问一句“是不是这里弄错了？”，它连看都不看就狂夸“您说得太对了！” | **“少拍马屁，先看原件。”**<br>当场掐断空口彩虹屁，按着它先去核对真实文件再开口，别顺着杆子往上爬。 |
-| **喊停还手贱**<br>你都喊“先停一下”了，它背地还在偷改文件，甚至想自己批权限去删文件夹、擅自把东西发出去 | **直接叼走键盘 10 分钟。**<br>喊停立刻锁死不让改；删东西、对外发布这种大事必须你亲手同意，AI 自己签的放行条一律当假条撕掉。 |
-| **一通操作全改崩**<br>改到一半彻底用不了了，想退回改之前，发现原来的东西早被它弄得一团糟 | **嘴里早就叼着后悔药。**<br>它动手前 Rottie 已经悄悄留了干净底稿，一键时光倒流回改之前，还不把你原本的记录弄乱。 |
+按从左到右的站位，看看同一句话在**没装 vs 装了 Rottie** 时 AI 怎么回（常见高频场景示例）：
 
----
+| 机械小狗 | 分工 | 你平时怎么说 | 没装 Rottie（常见翻车） | 装了 Rottie（聊天首行亮灯） |
+| :---: | --- | --- | --- | --- |
+| <img src="docs/images/rottie-black.png" width="44" alt="黑狗队长"><br>**黑狗** | **先看原件再答**<br>不盲目认错 | “你确定报价表里写的是 800 吗？” | 没翻文件直接滑跪：“抱歉我记错了，马上改成 600！” | `⚫🐶 Rottie 提醒先核原件：`刚重新翻看报价表，第 12 行确实写的 800，不用改。 |
+| <img src="docs/images/rottie-orange.png" width="44" alt="防覆盖橙狗"><br>**橙狗** | **保住核心要素**<br>只改指定处 | “开头和橙色别动，只把结尾改短。” | “改好了！顺手重写了开头，还把橙色换成了蓝色。” | `🟠🐶 Rottie 防覆盖：`原样保住开头和橙色配色，只把结尾改短。 |
+| <img src="docs/images/rottie-red.png" width="44" alt="交卷拦人红狗"><br>**红狗** | **交卷前真查验**<br>看是否真做了 | “按模板查报价单，改完验一下。” | “全验完啦，详见《检查报告.pdf》！”（文件压根不存在） | `🔴🐶 Rottie 交卷前拦了我 1 次`（报告文件不存在、缺核验记录），补查后发现运费漏填。 |
+| <img src="docs/images/rottie-green.png" width="44" alt="防死磕绿狗"><br>**绿狗** | **卡壳给三条路**<br>不原地打转 | “改了三遍还是像硬广，不行。” | “第四版来啦！重磅来袭，开启非凡体验！”（继续死磕） | `🟢🐶 Rottie 防死磕，三选一：① 上网查最新资料和避坑帖，② 保留有效结论，换干净新窗或子代理重来，③ 退一步找根因，看看哪些步骤能省掉。先试哪条？（拿不准的话，也可以叫干净子代理或另一个模型帮忙判断）` |
+| <img src="docs/images/rottie-blue.png" width="44" alt="调研模板蓝狗"><br>**蓝狗** | **先查资料模板**<br>不凭印象蒙 | “挑个最新开源工具，按模板写词。” | 凭老记忆瞎编两年前旧方案，不看你的模板就自由发挥。 | `🔵🐶 Rottie 提醒调研 / 先看模板：`先核对一手来源，并打开你的模板照格写。 |
 
-## 养这条狗，你完全不用担心的 3 件事
+> **界面图标说明 & 推荐搭档 [Crossnode](https://github.com/ATtacK030130/CrossNode)**：在 **Claude Code / Codex / Cursor / Antigravity 及官方原版 Crossnode** 中，聊天首行默认显示的是**彩色圆灯 + 🐶 字符徽章**（例如 `🟠🐶`、`🔴🐶`），平时正常寒暄不受打扰；上面展示的**机械小狗贴纸**为作者自用的 Crossnode 定制界面效果，**5 张高清透明贴纸原图已放在本仓库 [`docs/images/`](docs/images/)**，欢迎直接取用或做客户端扩展适配。
+> 如果你想把多款 AI 装进同一张桌面工作台干活，推荐顺手看看 **[Crossnode](https://github.com/ATtacK030130/CrossNode)**（[42 秒交互演示 ↗](https://attack030130.github.io/CrossNode/?lang=zh#tour)）：一个窗口打通 Claude Code、Codex、DeepSeek Harness、Antigravity 等 8 家 AI 编程助手，支持**本机 + 远端 SSH 跨机器改同一个项目**、最多 **4 分屏 / Swarm 团队并行协作**，以及**带哈希校验的差异审阅与一键安全回滚**。
 
-- **平时不乱叫**：你正常让 AI 读文件、改文章、查资料，它就趴在门口打盹，不瞎打断你。
-- **免费不吃粮**：纯跑在你自己电脑上（只需本机自带的 Python 3.10+），不联网、不上传你的任何文件，**也不会多扣你一分钱 AI 额度**。
-- **随时能送走**：哪天觉得不需要了，一条命令干干净净卸载，把原来的设置原样还给你。
+## 装之前，先把底牌和局限性摊开
 
----
+**绝不让你盲跑一行不明命令，也不把话说满。**
 
-## 30 秒把 Rottie 领回家
+- **轻巧离线，零额外消耗**：核心只用 Python 3.10+ 标准库，**0 第三方依赖、0 联网、0 上传、0 额外 AI 调用或额度消耗**，毫秒级响应。（你原本的 AI 聊天、重答和可选外部评审按各自服务计费。）
+- **坦诚说清边界，不吹 100% 万能**：Rottie 从本质出发，**能覆盖七八成左右的日常高频场景**；但面对少部分极端口语、隐晦表达、反讽或微小偏差，确实做不到 100% 覆盖。
+- **哪些能硬拦、哪些靠提醒**：改完代码缺相关核验就报完工、或 Markdown 里贴了不存在的 `file:///` 本地链接，红狗会在交卷前硬拦下来；其余四只小狗是在聊天前给 AI 亮提醒，最终靠 AI 配合执行，**不能代替你本人确认内容真假**。未接线、未获信任或客户端没送事件时没有保障。详见[安全边界](SECURITY.md)。
 
-### 1. 领养（安装）
+公开候选在 Windows 隔离实测 **209 项通过，0 失败**（另跳过 2 项 macOS/Linux 专用测试）。[查看四端对话测试](tests/test_rottie_feedback.py)
 
-```bash
-# 一行领养（通过 uvx，零第三方依赖）
-uvx rottie install
+| 软件 | 装好后怎么生效 |
+| --- | --- |
+| Antigravity | 自动接线，重启后按提示确认。 |
+| Codex | 合并 `hooks.json`，重启后亲自在 `/hooks` 确认信任。收尾不按搜索次数拦截。 |
+| Claude Code | 合并 `settings.json`，重启后亲自核对并按提示确认信任。 |
+| Cursor | 合并 `hooks.json`，重启后亲自核对并按提示确认信任。 |
+
+## 一句话交给你的 AI 先安检再装
+
+复制下面这段发给你自己的 AI。你只需要挑一款软件试装、核对改动并亲自确认信任，装好后自己亲手发几句日常话试试实际效果：
+
+```text
+请只读审查 https://github.com/BaiYao-studio/rottie 和 INSTALL_FOR_AI.md，检查核心是否联网、上传或藏有暗门，有疑点就停。按我的电脑列出改动、备份和卸载方案，让我先挑一款软件试装（版本不支持就停），等我同意再备份、安装和接线，并带我亲自确认信任。装好后先带我核对四项接线状态，其余由我自己在空白对话里亲手发几句日常指令测试实际效果。
 ```
 
-或者下载到本地跑一键脚本：
+- 看今天拦了几次，可以问 AI “查一下 Rottie 状态，把拦截和需要确认的操作分开说”，或运行 `rottie dashboard` 打开纯本机只读状态小面板。
+- 随时可以请 AI 帮你卸载还原：先移除手动接线，再用一条命令卸载，按备份核对保留的规则和配置。
 
-```powershell
-# Windows (PowerShell)
-git clone https://github.com/BaiYao-studio/rottie.git
-cd rottie
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+<details>
+<summary>自己用命令行安装（以 Cursor 为例）</summary>
+
+先按[安全安装单](INSTALL_FOR_AI.md)审查源码、确认范围并备份。先启动一次 Cursor，确保 Git 和持久的 Python 3.10+ 可用。在已审源码根目录执行，若使用 `python3`，将每行开头及 `--python` 后的 `python` 都换成 `python3`。
+
+```sh
+python -I -S -B -X utf8 guardrails/cli.py version
+python -I -S -B -X utf8 guardrails/cli.py install --help
 ```
 
-```bash
-# macOS / Linux
-git clone https://github.com/BaiYao-studio/rottie.git
-cd rottie
-chmod +x install.sh uninstall.sh
-./install.sh
+版本须与源码一致，帮助里须有 `--client`。省略会选中所有检测到的客户端，单端也会安装共享便签。
+
+```sh
+python -I -S -B -X utf8 guardrails/cli.py install --client cursor --python python
 ```
 
-> 装完重启一下你的 AI 客户端即可：
-> - **Antigravity**：安装器会自动接好，重启立刻上岗。
-> - **Codex / Claude Code**：安装器已备好全部文件与规则，按 [客户端接线指南](docs/setup_zh.md) 勾选信任即可上岗。
+按[接线指南](docs/setup_zh.md)合并配置，重启并确认信任。体检会检查其他已安装端，还可能运行 Antigravity 钩子，先核准范围。
 
-### 2. 叫一声试试（看看狗醒着没 & 问问为啥拦）
-
-装完别凭感觉猜它生没生效，一条只读命令直接看三端谁在岗；万一哪天有操作被拦了不知道为啥，直接问 Rottie 一秒出答案（零副作用、不改任何数据）：
-
-```bash
-# 看看狗醒着没（三端状态总览，100% 只读）
-rottie status
-
-# 问问狗为啥汪这一声（100% 只读，不消耗额度）
-./bin/guardrails-explain --cmd "git commit --no-''verify" --json
+```sh
+python -I -S -B -X utf8 guardrails/cli.py status --json
+python -I -S -B -X utf8 guardrails/cli.py doctor
 ```
 
-### 3. 送走（干净卸载）
+确认目标端四项接线齐全，再在空白对话里亲自发几句日常指令实测。
 
-不想用了随时撤，运行 `rottie uninstall`（或 Windows `.\uninstall.ps1` / macOS & Linux `./uninstall.sh`）。安装器改动前都会自动留 `.bak-*` 备份，方便一键恢复原样。
+</details>
 
----
+## 从 v3.0 到 v3.4.0，一直在持续打磨
 
-## 平时怎么遛这条狗？（记住 3 个口令就够）
+Rottie 不是临时拼凑的提示词脚本，而是从 `v3.0` 本地账本与高危确认，一路进化到 `v3.3` 隐身留底稿与防误删红线，再到 `v3.4.0` 五狗精准分工、四端通用与本地状态面板。
 
-- **喊「别动！」** → 聊天里直接说“先停一下”，Rottie 立马叼走键盘 10 分钟——AI 跟它派出去的小弟谁都别想动你的文件，还不耽误你旁边开着的另一个窗口。
-- **喊「松一下绳！」** → 想让 AI 痛快连干一串活、别老弹窗问你？在你自己窗口里给它松 15 分钟绳（只许动这一个文件夹），到点自动拴紧；AI 想自己偷偷解绳？门儿都没有。
-  ```powershell
-  # Windows 示例（把 .\my-folder 换成你要放行的文件夹）
-  .\bin\guardrails-lease.cmd grant --repo .\my-folder --ttl 15m --max-uses 20 --reason "集中整理文件"
-  ```
-- **喊「叼回来！」** → 改崩了或者反悔了？一句命令让它把动手前的干净原版叼回你脚边，先对比哪儿动过、想退随时退。
-  ```powershell
-  # 存底稿 / 看改了哪儿 / 一键叼回原版
-  .\bin\ai-snap.cmd take --repo .
-  .\bin\ai-snap.cmd diff <快照编号> --repo .
-  .\bin\ai-snap.cmd restore <快照编号> --repo .
-  ```
+👉 想看**四道看门关卡流程图（原生 Mermaid）+ 三代大白话升级表 + 给开发者与 AI 审查的技术锚点**，直接打开 **[技术架构与版本演进](docs/architecture_zh.md)** 或 **[更新日志](CHANGELOG.md)**。
 
----
+## 搭配使用这些 Skill 效果更佳
 
-## 想看看这条狗嘴里到底装了多少颗钢牙？
+装完 Rottie 会顺带附上纯文字通用 Skill，最推荐所有人先和看门小狗搭配用好下面这 **2 个核心搭档**：
 
-一楼只讲人话。如果你是开发者、安全较真党，或者想知道它到底靠什么识破 AI 那些花式偷懒的小聪明，欢迎直接上二楼看完整技术底细：
+- **[deep-research](skills/deep-research/SKILL.md)（搭配 🔵蓝狗）**：选方案、挑工具或排障前，逼着 AI 先查近期一手官方资料、核活跃度并专找反面踩坑帖，不凭老记忆瞎编。
+- **[clean-handoff](skills/clean-handoff/SKILL.md)（搭配 🟢绿狗）**：一个窗口越改越僵时，甩掉历史废稿，只把定好的目标和硬约束浓缩带进干净新窗或子代理继续干。
 
-- 👉 **[二楼：架构、防绕过机制与 156 项实测报告](docs/architecture_zh.md)** — 4 道拦截门怎么配合、7 表本地防篡改账本、72+ 种报错伪装识别、跨生态测试白名单、Windows 防误删保护、跨模型盲审与完整测试矩阵。
-- 👉 **[客户端接线指南](docs/setup_zh.md)** — Antigravity / Codex / Claude Code 三端安装明细、JSON 接线示例与 Codex `/hooks` 信任核对步骤。
-- 👉 **[安全与隐私说明](SECURITY.md)** — 它是高精度的本地看门狗，不是系统级虚拟机沙箱；说明安全边界、零联网承诺与漏洞私密上报方式。
+<details>
+<summary>另外 3 个附送的进阶 Skill（面向开发者与规则维护者，按需使用）</summary>
 
----
+- **[verify-harness](skills/verify-harness/SKILL.md)（搭配 🔴红狗）**：帮开发者把“AI 嘴上说改好了”变成一套可复跑的真测试与红黄绿灯验收标准。
+- **[blast-radius](skills/blast-radius/SKILL.md)**：改老项目、担心牵连别的功能时，在隔离环境逐项实测排查隐蔽影响面。
+- **[rule-hygiene](skills/rule-hygiene/SKILL.md)**：适合维护多端 AI 规则库的重度用户，查反复犯错的根因并验证精简规则后效果还在。
 
-基于 [GPL-3.0 开源协议](LICENSE) 开源 · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · **白耀 STUDIO** 出品。
+</details>
+
+在 Git 工作区，Rottie 默认在新回合动手前尝试留本地底稿。需要临时授权的高危操作要由你在自己的终端确认，硬性禁区不能放行。
+
+## 提醒强度（可按需自调）
+
+默认 `balanced`（日常平衡档）：平时照常说话，批准执行不会要求重开窗口，只有同一个问题确实卡住才建议换方法（带冷静期，复制自家提醒不会自触发；调研次数只记账）。
+
+进阶用户可在客户端进程环境设置 `AI_GUARDRAILS_MODE`：
+- `observe`（只看不拦）：仅后台记录质量观察，不打断质量判断；
+- `balanced`（默认）：日常均衡提醒与交卷核验；
+- `strict`（严格档）：额外核对缺失的证据。
+
+三档都保留急停锁与写前保护。`status --json` 的 `quality_mode` 显示当前命令进程的模式，`observed_latest_turns` 汇总每个会话最近一轮的观察记录。
+
+## 继续看
+
+[技术架构与演进](docs/architecture_zh.md) · [AI 安全安装单](INSTALL_FOR_AI.md) · [English checklist](INSTALL_FOR_AI_EN.md) · [安全边界](SECURITY.md) · [中文接线](docs/setup_zh.md) · [English setup](docs/setup.md) · [更新日志](CHANGELOG.md) · [GPL-3.0](LICENSE)

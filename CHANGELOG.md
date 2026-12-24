@@ -5,9 +5,25 @@ All notable changes to **Rottie** (formerly *Agent Guardrails Kit*) are document
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.4.0] - Unreleased
 
-- Future feature updates.
+### Added
+- Five-watchdog mechanical squad visual refresh (`docs/images/hero-{zh,en}-{light,dark}.png`, five transparent mechanical dog stickers, updated `rottie-logo.jpg`), bilingual README showcase covering all five watchdogs with clear Crossnode custom-sticker vs. native colored-dot + `🐶` badge disclosure, and honest ~70–80% daily high-frequency coverage boundaries.
+- Upgraded offline interactive demo (`docs/index.html`) featuring all five mechanical watchdogs, catch-and-reject interactive replay, and a live Crossnode-sticker vs. native-badge preview toggle.
+- Native GitHub Mermaid flow diagram and dual-audience `v3.0 → v3.4.0` evolution guide in `docs/architecture_zh.md` and `docs/architecture.md` (replacing legacy static `v3.3` PNG diagrams).
+- Same-target feedback tracking, three quality modes (`observe`, `balanced`, `strict`) and bounded Stop retries. Research counts no longer block delivery.
+- Single-client install and removal with repeatable `--client`, bilingual safety checklists, five shared skills and an offline demo.
+- Color-coded Rottie reminders, compatibility with earlier dictionaries and stronger checks for test receipts and Bash availability.
+- Immediate revision reminders preserve earlier requirements without changing handoff counts. Natural greetings are allowed by default. Set `AI_GUARDRAILS_SYCOPHANCY=strict` to keep the previous opener filter.
+- [Safe installation instructions for AI assistants](INSTALL_FOR_AI.md).
+- Cursor support in the Python CLI, including deployment, status, policy explanations and uninstall. The setup guides cover manual wiring for all four hook events.
+- A local `rottie dashboard` with loopback-only `GET /health` and `GET /api/status`. The dashboard and `rottie status --json` share the read-only `guardrails.cli.collect_status` interface for host configuration, database health, daily check counts, latency and recent interventions.
+- Daily hook metrics, verification scope and tier tracking, and optional skill hints based on the current host and workspace.
+
+### Changed
+- Stop checks distinguish syntax, build, unit and related regression evidence. Bare Python test scripts and unrelated narrow runs no longer substantiate a test-pass claim.
+- Improved handling of URLs, host ports, Python slices and pytest node selectors while retaining checks for NTFS alternate data streams.
+- Removed project-specific bridges, diagnostics, installer dependencies and their private tests from public builds. The [source whitelist](docs/release-whitelist-v3.4.md) defines the public files and package boundaries.
 
 ## [3.3.0] - 2026-12-12
 
@@ -37,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Upgraded isolated hook execution across installers and host wiring templates to `python -I -S -X utf8` (isolating `PYTHON*` environment variables, user-site, and `site-packages` startup paths) with strict production `script_dir/guardrails` binding.
 
 ### Verified
-- Expanded the cross-platform red-team test suite to **156 tests across 9 modules** (Windows 11 local run: 154 passed, 2 Unix-installer tests skipped; Windows, macOS, and Linux compatibility verified via GitHub Actions CI on Python 3.10 and 3.12), plus isolated `--no-deps` wheel end-to-end verification of `version`, `explain`, `install`, `status`, and `uninstall`.
+- Expanded the cross-platform red-team test suite to **155 tests across 9 modules** (Windows 11 local run: 153 passed, 2 Unix-installer tests skipped; Windows, macOS, and Linux compatibility verified via GitHub Actions CI on Python 3.10 and 3.12), plus isolated `--no-deps` wheel end-to-end verification of `version`, `explain`, `install`, `status`, and `uninstall`.
 
 ## [3.0.0]
 

@@ -1,8 +1,52 @@
-# Rottie v3.3 架构、防绕过机制与 156 项实测报告
+# Rottie v3.4.0 架构、持续演进与 209 项隔离实测
 
 [English](architecture.md) | 简体中文 · [返回首页](../README_ZH.md) · [客户端接线指南](setup_zh.md) · [安全与隐私说明](../SECURITY.md)
 
-面向 **Claude Code**、**Codex** 与 **Antigravity** 的零依赖确定性本地护栏内核（原名 *Agent Guardrails Kit*，现对外统一品牌为 **Rottie**）：纯 Python 3.10+ 标准库，四道生命周期钩子 + 7 表本地 SQLite 事务数据库（WAL / 安全 DELETE 自动降级）+ 物理终端门控的临时租约管理器 + 隔离暂停禁写刹车 + Windows 防爆红线 + 隐身增量快照 CLI（`ai-snap`）。核心组件无需任何第三方包、纯本地零联网。
+## Rottie 如何检查一次修改？
+
+你说「只改网页标题，保留原来的配色。」
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 640
+---
+flowchart TB
+    A("①　收到要求<br/>提醒只改网页标题") -.-> L
+    B("②　动手之前<br/>检查高风险的操作") -.-> L
+    C("③　改完以后<br/>记下改动和测试项") -.-> L
+    D("④　交卷之前<br/>缺验证就退回补测") -.-> L
+    L("本地账本 · SQLite　｜　记录本轮改动、验证结果和暂停状态")
+    classDef orange fill:#fff4e6,stroke:#e58a37,stroke-width:1.6px,color:#843e10
+    classDef blue fill:#eaf4ff,stroke:#5197e1,stroke-width:1.6px,color:#164a84
+    classDef green fill:#e6f8f1,stroke:#37a881,stroke-width:1.6px,color:#095c46
+    classDef red fill:#fff0ee,stroke:#eb6d61,stroke-width:1.6px,color:#982f2c
+    classDef ledger fill:#f6f8fa,stroke:#8795a5,color:#252d38
+    class A orange
+    class B blue
+    class C green
+    class D red
+    class L ledger
+```
+
+> Rottie 核对的是本地改动与测试记录，能覆盖七八成左右的日常高频场景；页面配色和最终效果，还得你打开亲眼看一眼。
+
+## 从 v3.0 到 v3.4.0，一步步升级了什么？
+
+| 版本 | 这代做了什么 | 大白话讲讲升级了啥 | 对你有什么用 |
+| --- | --- | --- | --- |
+| `v3.0.0` | **先把账本和铁规矩立起来** | • 在你电脑建一本不会丢的本地小账本，记下改动、检查和喊停<br>• 高危操作必须你本人在窗口输 4 位码限时放行，硬禁区直接锁死<br>• 喊“先停一下”立刻按住 AI 的手 10 分钟；反复卡壳提醒换路<br>• 没真检查就喊“修好了”当场拦回，识破 70 多种把报错伪装成通过的小把戏 | 不再听 AI 空口说“都改好了”，危险动作和糊弄人的把戏从底层先拦住。 |
+| `v3.3.0` | **改坏能找回 + 护住电脑命门** | • AI 改文件前悄悄留本地底稿（先排掉账号密码，不弄乱原记录）<br>• 拦住乱改 Windows 系统设置，以及删快捷方式顺带删空真实文件夹的惨剧<br>• 认全各类正经检查，识破“题目全跳过、一题没做却报 0 报错”的假通过<br>• 装前先防误锁，经过 150 多种模拟捣乱自测才发版 | 改崩随时能吃“后悔药”找回原版，高危误删和“交白卷假通过”都混不过去。 |
+| `v3.4.0` | **五只小狗上岗，更准也不烦人** | • 升级成黑/橙/红/绿/蓝五只机械小狗分头盯梢，放开正常打招呼寒暄<br>• 只在真卡壳时喊停（带冷静期和三条出路），支持只观察/默认/严格三档自调，打回有上限不死循环<br>• 开始核对“查的是不是刚改的那处”，贴网址和大段参考资料大幅减少误报<br>• 新增 Cursor 凑齐四款软件，支持先挑一款试装，配《给 AI 的安全安检单》<br>• 新增纯本地可视化小仪表盘，随时看今天拦了多少次、各软件是否正常 | 拿别的检查糊弄这次改动再也混不过去；聊天自然少打扰，一眼看得清护栏状态。 |
+
+> **给开发者与 AI 审查的技术锚点**：核心纯 Python 3.10+ 标准库（0 第三方依赖、0 联网、0 上传）· 本地 SQLite 7 表事务库 · 物理终端 4 位码租约（`guardrails-lease`，Agent/非交互环境 `exit 77` 拒放行）· 72+ 种退出码洗白与全跳过测试拒认 · `ai-snap` 零分支污染增量快照与凭据扫描 · Windows 注册表持久化与重解析点删除防爆红线 · 四端支持（Antigravity / Codex / Claude Code / Cursor，`--client` 单端试装）· 只读本机回环面板（`rottie dashboard`）与三档强度（`AI_GUARDRAILS_MODE`）· Windows 隔离实测：`v3.3.0` 通过 153 项（跳 2），`v3.4.0` 候选通过 **209 项**（失败 0，跳 2）。
+
+---
+
+## 内核机制详述
+
+面向 **Claude Code**、**Codex**、**Antigravity** 与 **Cursor** 的零依赖确定性本地护栏内核（原名 *Agent Guardrails Kit*，现对外统一品牌为 **Rottie**）：纯 Python 3.10+ 标准库，四道生命周期钩子 + 7 表本地 SQLite 事务数据库（WAL / 安全 DELETE 自动降级）+ 物理终端门控的临时租约管理器 + 隔离暂停禁写刹车 + Windows 防爆红线 + 隐身增量快照 CLI（`ai-snap`）。核心组件无需任何第三方包、纯本地零联网。
 
 ```text
 $ pytest || true           → 门禁打回   报错伪装通过不认（72+ 变体）
@@ -52,18 +96,12 @@ $ guardrails-lease grant   → EXIT 77    代理/非交互环境禁止自批
 
 ## 架构总览（四道门禁 + 7 表 SQLite 事务数据库 + 物理终端租约）
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/architecture-zh.png">
-  <source media="(prefers-color-scheme: light)" srcset="images/architecture-zh-light.png">
-  <img alt="Rottie v3.3 架构图" src="images/architecture-zh.png">
-</picture>
-
 全部钩子统一以 `python -I -S -X utf8` 隔离模式启动（隔离 `PYTHON*` 环境变量、用户站点与 `site-packages` 启动路径），共用一个位于 `~/.cache/ai-guardrails-state/guardrails.db` 的本地标准库 SQLite 数据库（仅在已修复核验版本 `>= 3.51.3`、`3.50.x >= 3.50.7` 或 `3.44.x >= 3.44.6` 启用 `WAL`，其余版本自动安全降级并严格断言 `PRAGMA journal_mode=DELETE`；`synchronous=FULL`、`BEGIN IMMEDIATE` 原子事务），维护 **7 张正交表**：`leases`（临时租约）、`lease_ops`（防重放操作结算）、`audit_events`（只增审计日志）、`turn_ledgers`（单轮改码/实测/调研/急停台账）、`complexity_blocks`（高复杂度提醒回执）、`workspace_pauses`（按工作区+宿主+来源会话隔离的 10 分钟急停锁）与 `subagent_bindings`（子代理到父回合的不可变绑定）。
 
 ### 1. `PreInvocation` / `UserPromptSubmit` — `hooks/anti_drift_hook.py`
 - **净荷去噪器（`guardrails/sanitizer.py`）**：先剥离 `<SYSTEM_MESSAGE>`、粘贴附件、代码块、行内代码与引用块，大幅降低贴长日志/文档时的误报，同时保住用户末尾的显式硬约束；
 - **全领域复杂度门控与精准隔离急停（`guardrails/complexity_gate.py`）**：不止管写代码，写剧本、做规划、查一手资料全覆盖；你只要说一句“别着急 / 先听规划”，立刻置 `session_paused=1` 并在 `workspace_pauses` 写入按 `(cwd_key, source_host, source_session)` 隔离的 10 分钟急停锁，**瞬间冻结当前高成本临时租约并拦截该会话及其派出的子代理写盘**，且不误伤你并开的独立大窗口；
-- **高精度哨兵**：无新证据短反问时注入防滑跪提醒（提醒先核实原件与事实再回应）、`turn >= 3` 改僵清场交接、以及两档分级“先搜纯净中性词、再二轮换角度深挖”调研纪律（明确要求离线/禁工具、讨论规则本身或安排未来计划时自动豁免）。
+- 对话分成指令和材料。按同题证据在 `NORMAL → WATCH → STUCK → OFFERED` 之间转换。新窗前两轮默认不主动劝重开。用户明确报告多次失败或主动交接可立即响应。
 
 ### 2. `PreToolUse` — `hooks/self_protect_hook.py`
 零对话日志读取，显式 `--host` 绑定三端协议（Antigravity 按官方契约中立返回 `{"decision":"allow"}`；Claude Code 与 Codex 严格返回 `{}` 绝不绕过原生确认）；钩子进程成功启动后，对已捕获的内部异常执行 **Fail-Closed 故障闭锁**（进程启动失败、宿主超时或协议异常的处理取决于客户端版本及配置，如 Claude Code 的 `"onFailure": "block"`）：
@@ -75,10 +113,13 @@ $ guardrails-lease grant   → EXIT 77    代理/非交互环境禁止自批
 把本轮真实改过的文件、有效验证命令与宿主可观测的外部检索记入 SQLite `turn_ledgers`，并对 `IN_FLIGHT` 租约扣款做单向原子结算（`WHERE op_id=? AND state='IN_FLIGHT'`）。原生识别跨生态主流验证命令（`pytest`、`uv run` / `poetry run`、`npx vitest`、`bun test`、`deno test`、`make test`、`dotnet test`、`mvn test`、`./gradlew test`、`cargo test`、`go test`、`rspec` 等），并支持在 `local_guard_overrides.json` 中通过 `extra_verify_commands` 自定义项目专属验证命令。自动拒认 **72+ 种退出码洗白写法**（`|| true`、`|| echo ok`、`; exit 0`、`| tail`、PowerShell `try/catch`）以及 `--collect-only`/`--version`/`Ran 0 tests`/`0 passed, 3 skipped` 与全跳过结果（`OK (skipped=1)`、pytest 全跳过、Go `[no tests to run]` 与 `-json` 空/全跳过输出）等无效检查，免疫对话日志截断与 Claude Code `tool_result` 行冲刷。*（注：若宿主内置托管搜索不触发 `PostToolUse`，例如 Codex 托管 `WebSearch`，则不在 `PostToolUse` 观测范围内。）*
 
 ### 4. `Stop` — `hooks/stop_verify_gate.py`
-收工交差前在单笔 SQLite `BEGIN IMMEDIATE` 原子事务中统一执行三道验收（内置防死循环熔断）：
-- **代码与交付验收**：对本轮修改的 `.py`、`.json`、`.ps1`、`.sh` 做确定性语法检查；改过代码却在最后一次改码后零验证、且回复宣称“已修复/已完成”时退回提醒一次（**纯改 `.md`/`.mdx`/`.txt`/`.rst` 文档不逼着重跑代码测试**）；剥离代码块与行内代码后，核验所有真实 Markdown `[标签](file:///...)` 路径是否存在于硬盘；
-- **去谄媚交付验收**：剥离开头引用块、Markdown 粗斜体及最多 2 句短承接后，拦截典型讨好垫话（如“你说得太对了”“你这个办法太聪明”“You're totally right”），要求直给事实与结论，跳过已识别的引用示例以降低误报；
-- **两档分级深度调研验收**：按宿主可观测的有效检索计数并配中英混合 Jaccard 去重（阈值 `0.70`，失败/空结果不计数）——**Level 0**（元讨论/禁网/未来计划豁免：`0` 次）、**Level 1**（日常查证：`>= 2` 次）、**Level 2**（重度深挖/技术选型/打回返工：`>= 3` 次）。
+
+收尾按独立陈述检查本轮证据。计划、引用和未来验收条件不算实际运行结果。明确的当前结果单独检查，包括报告中夹带的实际完成声明。
+
+- `balanced` 默认检查可定位的失效本地链接、相关代码修改后的验证、失败测试及窄测范围。调研计数仅用于去重、归属和诊断。
+- `observe` 记录候选提醒与收尾原因类别，不新增质量阻断。暂停、租约、写前保护和独立宿主策略照常执行。
+- `strict` 还检查缺失的测试、通读和交付证据以及可疑测试改动。旧版开场风格检查可独立选择 `AI_GUARDRAILS_SYCOPHANCY=strict`。
+- SQLite 账本按会话和轮次保存有限的状态。同一证据的重复阻断会被抑制，每个有效账本回合最多两次。抑制不会产生成功记录。旧版数据库首次打开时增加 `quality_json` 列。
 
 ---
 
@@ -129,7 +170,7 @@ $ guardrails-lease grant   → EXIT 77    代理/非交互环境禁止自批
 
 ---
 
-## 测试与红队回归（156 项测试）
+## 测试与红队回归（155 项测试）
 
 ```powershell
 # Windows PowerShell
@@ -142,7 +183,7 @@ python3 -I -S -X utf8 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 **跨平台验证口径（实话实说）**：
-- **Windows 11**：已完成本机实测（共发现 9 个模块 156 项测试；Windows 11 本机实测 154 项通过，跳过 2 项 Unix 安装器测试，并已在隔离 `--no-deps` 虚拟环境中对真实构建 Wheel 完成 `version`/`explain`/`install`/`status`/`uninstall` 全流程端到端实测）。
+- **Windows 11**：已完成本机实测（共发现 9 个模块 155 项测试；Windows 11 本机实测 153 项通过，跳过 2 项 Unix 安装器测试，并已在隔离 `--no-deps` 虚拟环境中对真实构建 Wheel 完成 `version`/`explain`/`install`/`status`/`uninstall` 全流程端到端实测）。
 - **macOS / Linux**：提供 POSIX 兼容支持，由 [GitHub Actions CI](../.github/workflows/ci.yml) 矩阵（Python 3.10 与 3.12）自动覆盖，未宣称本地真机实测。
 
 | 测试模块 | 核心覆盖范围 |

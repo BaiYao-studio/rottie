@@ -97,6 +97,9 @@ CREATE TABLE IF NOT EXISTS turn_ledgers (
     delegate_mode           INTEGER NOT NULL DEFAULT 0 CHECK (delegate_mode IN (0, 1)),
     last_code_edit_ms       INTEGER NOT NULL DEFAULT 0,
     last_verify_ok_ms       INTEGER NOT NULL DEFAULT 0,
+    last_verify_tier        INTEGER NOT NULL DEFAULT 0,
+    last_verify_cmd         TEXT NOT NULL DEFAULT '',
+    last_verify_related     INTEGER NOT NULL DEFAULT 1 CHECK (last_verify_related IN (0, 1)),
     edited_files_json       TEXT NOT NULL DEFAULT '[]',
     seen_call_ids_json      TEXT NOT NULL DEFAULT '[]',
     code_gate_retries       INTEGER NOT NULL DEFAULT 0,
@@ -139,6 +142,16 @@ CREATE TABLE IF NOT EXISTS subagent_bindings (
     parent_turn_seq    INTEGER NOT NULL,
     bound_at_ms        INTEGER NOT NULL,
     PRIMARY KEY (host, actor_id)
+);
+
+CREATE TABLE IF NOT EXISTS hook_daily_metrics (
+    day_key         TEXT NOT NULL,
+    host            TEXT NOT NULL,
+    hook_name       TEXT NOT NULL,
+    checks_count    INTEGER NOT NULL DEFAULT 0,
+    total_ms        INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms   INTEGER NOT NULL,
+    PRIMARY KEY (day_key, host, hook_name)
 );
 """
 
@@ -215,6 +228,28 @@ def _apply_v5_migration_tx(conn: sqlite3.Connection, db_file: Path, *, backup: b
             )
         cur.execute("PRAGMA user_version = 5;")
     return True, bak_path
+
+
+def _ensure_v34_ledger_columns(conn: sqlite3.Connection) -> None:
+    """Idempotent zero-rebuild additive column ensure for v3.4 verification tiers."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(turn_ledgers)")}
+    missing = [
+        (name, ddl)
+        for name, ddl in (
+            ("quality_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("last_verify_tier", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_verify_cmd", "TEXT NOT NULL DEFAULT ''"),
+            ("last_verify_related", "INTEGER NOT NULL DEFAULT 1 CHECK (last_verify_related IN (0, 1))"),
+        )
+        if name not in cols
+    ]
+    if not missing:
+        return
+    with immediate_tx(conn) as cur:
+        cur_cols = {r[1] for r in cur.execute("PRAGMA table_info(turn_ledgers)")}
+        for name, ddl in missing:
+            if name not in cur_cols:
+                cur.execute(f"ALTER TABLE turn_ledgers ADD COLUMN {name} {ddl}")
 
 
 def migrate_v4_to_v5(root: Path | None = None, *, backup: bool = True) -> dict[str, Any]:
@@ -349,6 +384,7 @@ def connect(
 
         if auto_migrate_v5:
             _apply_v5_migration_tx(conn, p, backup=True)
+            _ensure_v34_ledger_columns(conn)
         return conn
     except BaseException:
         try:
@@ -464,6 +500,69 @@ def append_nonblocking_audit(
             raise
     except Exception as exc:
         print(f"[guardrails] WARN: nonblocking audit dropped (busy/err): {exc}", file=sys.stderr)
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def record_hook_metric_nonblocking(
+    host: str,
+    hook_name: str,
+    elapsed_ms: int,
+    *,
+    ts_ms: int | None = None,
+    root: Path | None = None,
+) -> bool:
+    """Best-effort non-blocking daily hook check & latency accumulator (`busy_timeout=0`).
+
+    Opens strictly with SQLite URI `mode=rw` (never creates `guardrails.db` on its own,
+    eliminating TOCTOU races) and drops silently on lock contention or invalid inputs while
+    allowing `KeyboardInterrupt`/`SystemExit` to propagate.
+    """
+    conn = None
+    try:
+        p = db_path(root)
+        now_val = int(ts_ms) if ts_ms is not None else now_ms()
+        day_key = time.strftime("%Y-%m-%d", time.localtime(now_val / 1000.0))
+        ms_val = max(0, min(int(elapsed_ms), 600_000))
+        host_val = (host or "unknown").strip() or "unknown"
+        hook_val = (hook_name or "unknown").strip() or "unknown"
+
+        db_uri = f"{p.resolve().as_uri()}?mode=rw"
+        conn = sqlite3.connect(db_uri, uri=True, timeout=0.0, isolation_level=None)
+        conn.execute("PRAGMA busy_timeout=0;")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS hook_daily_metrics (
+                day_key         TEXT NOT NULL,
+                host            TEXT NOT NULL,
+                hook_name       TEXT NOT NULL,
+                checks_count    INTEGER NOT NULL DEFAULT 0,
+                total_ms        INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms   INTEGER NOT NULL,
+                PRIMARY KEY (day_key, host, hook_name)
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO hook_daily_metrics (day_key, host, hook_name, checks_count, total_ms, updated_at_ms)
+            VALUES (?, ?, ?, 1, ?, ?)
+            ON CONFLICT(day_key, host, hook_name) DO UPDATE SET
+                checks_count  = checks_count + 1,
+                total_ms      = total_ms + excluded.total_ms,
+                updated_at_ms = excluded.updated_at_ms
+            """,
+            (day_key, host_val, hook_val, ms_val, now_val),
+        )
+        conn.execute("COMMIT")
+        return True
+    except Exception:
         return False
     finally:
         if conn is not None:

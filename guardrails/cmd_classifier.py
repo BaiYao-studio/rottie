@@ -905,6 +905,38 @@ def is_strict_pause_readonly(cmd: str, engine: str = "") -> bool:
     return True
 
 
+def _static_git_query(args: list[str]) -> bool:
+    if len(args) < 3:
+        return False
+    path = args[1]
+    if len(path) > 1 and path[0] == path[-1] and path[0] in "\"'":
+        path = path[1:-1]
+    if not re.fullmatch(r"[A-Za-z]:[\\/][\w .()\\/-]*", path):
+        return False
+    if any(part in (".", "..") or part.endswith((" ", ".")) for part in re.split(r"[\\/]", path[3:])):
+        return False
+    tail = args[2:]
+    while tail and tail[0] in ("--no-optional-locks", "--no-pager"):
+        tail = tail[1:]
+    if not tail:
+        return False
+    sub = tail[0]
+    if sub == "log" and ("-1" not in tail or "--no-pager" not in args[2:]):
+        return False
+    if sub == "diff" and ("--no-pager" not in args[2:]
+                          or not {"--no-ext-diff", "--no-textconv"}.issubset(tail)
+                          or not {"--stat", "--name-only"}.intersection(tail)):
+        return False
+    allowed = {
+        "status": ("-s", "--short", "--branch", "--porcelain", "--porcelain=v1", "--porcelain=v2"),
+        "rev-parse": ("HEAD", "--short", "--show-toplevel", "--is-inside-work-tree"),
+        "ls-files": ("--cached", "--modified", "--others", "--exclude-standard"),
+        "log": ("-1", "--oneline", "--no-decorate", "--no-color"),
+        "diff": ("--stat", "--name-only", "--cached", "--no-ext-diff", "--no-textconv"),
+    }
+    return sub in allowed and all(arg in allowed[sub] for arg in tail[1:])
+
+
 def _check_per_cli_injection(raw_seg: str, norm_toks: list[str]) -> tuple[str, str, str]:
     """Silent hard-deny for Per-CLI argument injection & obfuscated PowerShell flags.
 
@@ -935,11 +967,18 @@ def _check_per_cli_injection(raw_seg: str, norm_toks: list[str]) -> tuple[str, s
                 before_dd = False
                 break
             if not sub_seen:
-                if al == "-c" or (al.startswith("-c") and len(al) > 2):
+                # Git short options are case sensitive. Limit the change to static
+                # directory selection and a read-only query; keep all later guards.
+                if a == "-C":
+                    if i != 0 or not _static_git_query(rest):
+                        return "deny", "PER_CLI_INJECT", "Git 工作目录或查询参数无法确认为静态只读。"
+                    i += 2
+                    continue
+                if al.startswith("-c"):
                     return "deny", "PER_CLI_INJECT", f"[护栏参数注入拦截] 禁止使用 `git {a}` 临时注入配置。"
                 if al == "--config-env" or al.startswith("--config-env="):
                     return "deny", "PER_CLI_INJECT", f"[护栏参数注入拦截] 禁止使用 `git {a}` 通过环境变量注入配置。"
-                if al in ("-C", "--git-dir", "--work-tree"):
+                if al in ("--git-dir", "--work-tree"):
                     i += 2
                     continue
                 if a.startswith("-"):
@@ -1112,7 +1151,20 @@ def _is_safe_python_json_tool(norm_toks: list[str]) -> bool:
     return pos <= 1
 
 
+_FILTER_LITERAL = r"'[A-Za-z0-9._ |+:-]{1,160}'"
+_FILTER_LIST = rf"@\(\s*{_FILTER_LITERAL}(?:\s*,\s*{_FILTER_LITERAL}){{0,15}}\s*\)"
+_FILTER_TEST = rf"\$_\.(?:Name|ProcessName|CommandLine|Path)\s+-(?:in\s+{_FILTER_LIST}|(?:eq|ne|match)\s+{_FILTER_LITERAL})"
+_FILTER_ONLY = re.compile(rf"Where-Object\s+\{{\s*{_FILTER_TEST}(?:\s+-(?:and|or)\s+{_FILTER_TEST}){{0,5}}\s*\}}",re.I|re.ASCII)
+
+def _static_property_filter(seg: str) -> bool:
+    # A literal array in a property comparison is data, not a target path.
+    # No variables beyond $_, invocations, switches, nested expressions or writes.
+    return (len(seg)<=2048 and "\n" not in seg and "\r" not in seg
+            and bool(_FILTER_ONLY.fullmatch(seg.strip(" \t"))))
+
 def _is_pure_readonly_segment(seg: str) -> bool:
+    if re.match(r"^\s*Where-Object\s+\{",seg,re.I|re.ASCII):
+        return _static_property_filter(seg)
     if has_write_redirection(seg) or _has_dynamic_or_subexpr(seg) or SHELL_MUTATE_BODY_RE.search(seg):
         return False
     raw_toks = _safe_tokens(seg)
@@ -1192,6 +1244,247 @@ def _extract_copy_destinations(norm_toks: list[str]) -> list[str]:
     return dests
 
 
+_NON_PATH_URL_RE = re.compile(r"^(?:https?|ftps?|wss?|ssh|git|s3|gs|oci)://\S+$", re.I)
+_NON_PATH_GIT_SCP_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[^\s]+$")
+_NON_PATH_PYTEST_NODE_RE = re.compile(r"^[^:*?\"<>|]+\.py(?:::[A-Za-z_][A-Za-z0-9_]*)+$")
+_PYTEST_NODE_HEADS = frozenset({"pytest", "py.test", "python", "python3", "py", "uv", "poetry"})
+_PLAIN_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
+_WIN_ABS_PATH_RE = re.compile(r"^[A-Za-z]:[/\\]")
+_SHELL_REDIR_TOKEN_RE = re.compile(r"^(?:[0-9*]?>>?|&>>?|>\||<<-?|<<<|<|[0-9]+>&[0-9-]+)")
+
+
+def _root_in_text_boundary(root_norm: str, text_norm: str) -> bool:
+    """Match normalized root path on strict path-component boundaries (never sibling prefixes)."""
+    if not root_norm or not text_norm:
+        return False
+    rn = root_norm.rstrip("/")
+    if not rn:
+        return False
+    pat = rf"(?:^|[\s\"'`,;=:(]){re.escape(rn)}(?:$|[\s\"'`,;):/\\])"
+    return bool(re.search(pat, text_norm))
+
+
+def _is_non_path_colon_token(tok: str, *, head: str = "") -> bool:
+    """Return True ONLY for context-verified non-filesystem colon tokens (never `file://` or ADS)."""
+    if ":" not in tok:
+        return False
+    low = tok.lower()
+    if low.startswith("file:") or ":$data" in low or "::$data" in low:
+        return False
+    if _NON_PATH_URL_RE.match(tok):
+        return True
+    if head == "git" and _NON_PATH_GIT_SCP_RE.match(tok):
+        return True
+    if head in _PYTEST_NODE_HEADS and _NON_PATH_PYTEST_NODE_RE.match(tok):
+        return True
+    return False
+
+
+def _filter_non_code_arg_tokens(head: str, args: list[str]) -> list[str]:
+    """Exclude ONLY inline-code payload tokens bound to interpreter eval flags.
+
+    Preserves case sensitivity for POSIX shells, keeps all non-code options/filenames/argv
+    arguments intact so file-path arguments (including ADS paths) are strictly checked.
+    """
+    if not args:
+        return []
+    out: list[str] = []
+    i = 0
+    n = len(args)
+
+    if head in ("python", "python3", "py", "pypy", "pypy3"):
+        seen_code_or_script = False
+        while i < n:
+            raw_t = args[i]
+            t = _clean_token(raw_t)
+            if not seen_code_or_script:
+                if t in ("--", "-"):
+                    seen_code_or_script = True
+                    out.append(raw_t)
+                    i += 1
+                    continue
+                if t in ("-X", "-W", "-Q", "--check-hash-based-pycs"):
+                    out.append(raw_t)
+                    if i + 1 < n:
+                        out.append(args[i + 1])
+                    i += 2
+                    continue
+                if t == "-m" or (
+                    t.startswith("-") and not t.startswith("--") and len(t) >= 2 and t.endswith("m")
+                    and all(ch in "BbEIOqSsUuVv" for ch in t[1:-1])
+                ):
+                    seen_code_or_script = True
+                    out.append(raw_t)
+                    if i + 1 < n:
+                        out.append(args[i + 1])
+                    i += 2
+                    continue
+                if t.startswith("-m") and len(t) > 2:
+                    seen_code_or_script = True
+                    out.append(raw_t)
+                    i += 1
+                    continue
+                if t == "-c" or (
+                    t.startswith("-") and not t.startswith("--") and len(t) >= 2 and t.endswith("c")
+                    and all(ch in "BbEIOqSsUuVv" for ch in t[1:-1])
+                ):
+                    seen_code_or_script = True
+                    i += 2  # skip `-c` and its inline code payload; keep subsequent sys.argv args!
+                    continue
+                if t.startswith("-c") and len(t) > 2:
+                    seen_code_or_script = True
+                    i += 1  # skip attached `-c<code>`; keep subsequent sys.argv args!
+                    continue
+                if t.startswith("-"):
+                    out.append(raw_t)
+                    i += 1
+                    continue
+                seen_code_or_script = True
+            out.append(raw_t)
+            i += 1
+        return out
+
+    if head in ("node", "nodejs", "deno", "bun"):
+        seen_script = False
+        while i < n:
+            raw_t = args[i]
+            t = _clean_token(raw_t)
+            if not seen_script:
+                if t in ("--", "-"):
+                    seen_script = True
+                    out.append(raw_t)
+                    i += 1
+                    continue
+                if t in ("-e", "--eval", "-p", "--print"):
+                    seen_script = True
+                    i += 2
+                    continue
+                if t.startswith(("--eval=", "-e=", "--print=", "-p=")):
+                    seen_script = True
+                    i += 1
+                    continue
+                if t.startswith("-"):
+                    out.append(raw_t)
+                    i += 1
+                    continue
+                seen_script = True
+            out.append(raw_t)
+            i += 1
+        return out
+
+    if head in ("ruby", "perl"):
+        valid_short = "aFlnpSsvwW0i" if head == "perl" else "adlnpSvw"
+        eval_chars = ("e", "E") if head == "perl" else ("e",)
+        seen_script = False
+        while i < n:
+            raw_t = args[i]
+            t = _clean_token(raw_t)
+            if not seen_script:
+                if t in ("--", "-"):
+                    seen_script = True
+                    out.append(raw_t)
+                    i += 1
+                    continue
+                if t in ("-e", "-E") and t[1] in eval_chars:
+                    i += 2
+                    continue
+                if (
+                    t.startswith("-")
+                    and not t.startswith("--")
+                    and len(t) >= 2
+                    and t[-1] in eval_chars
+                    and all(ch in valid_short for ch in t[1:-1])
+                ):
+                    i += 2
+                    continue
+                if t.startswith("-") and len(t) > 2 and t[1] in eval_chars:
+                    i += 1
+                    continue
+                if t.startswith("-"):
+                    out.append(raw_t)
+                    i += 1
+                    continue
+                seen_script = True
+            out.append(raw_t)
+            i += 1
+        return out
+
+    if head in ("bash", "sh", "zsh", "dash", "ash"):
+        posix_short = "abefhikmnuvxBCHPTls"
+        while i < n:
+            raw_t = args[i]
+            t = _clean_token(raw_t)
+            if t == "--":
+                out.extend(args[i:])
+                break
+            if t == "-o" and i + 1 < n:
+                out.extend(args[i : i + 2])
+                i += 2
+                continue
+            # Strictly lowercase `-c` only (NEVER uppercase `-C` noclobber!)
+            if t == "-c" or (
+                t.startswith("-")
+                and not t.startswith("--")
+                and "c" in t[1:]
+                and all(ch in (posix_short + "c") for ch in t[1:])
+            ):
+                # Inline shell command is already unwrapped & checked per-segment by `_extract_wrapped_interpreter_commands`
+                out.extend(args[i + 2 :])
+                break
+            if t.startswith("-"):
+                out.append(raw_t)
+                i += 1
+                continue
+            out.extend(args[i:])
+            break
+        return out
+
+    if head in ("powershell", "pwsh"):
+        while i < n:
+            raw_t = args[i]
+            t = _clean_token(raw_t)
+            tl = t.lower()
+            if tl in _PS_VALUE_FLAGS and i + 1 < n:
+                out.extend(args[i : i + 2])
+                i += 2
+                continue
+            if ":" in t or "=" in t:
+                flag_part, _ = re.split(r"[:=]", raw_t, maxsplit=1)
+                if _PS_CMD_FLAG_RE.fullmatch(_clean_token(flag_part)) or _PS_ENC_FLAG_RE.fullmatch(_clean_token(flag_part)):
+                    break
+            if _PS_CMD_FLAG_RE.fullmatch(t) or _PS_ENC_FLAG_RE.fullmatch(t):
+                # `-Command` payload is already unwrapped & inspected per-segment
+                break
+            if tl in ("-file", "-f"):
+                out.extend(args[i:])
+                break
+            if t.startswith("-"):
+                out.append(raw_t)
+                i += 1
+                continue
+            out.extend(args[i:])
+            break
+        return out
+
+    if head == "cmd":
+        while i < n:
+            raw_t = args[i]
+            t = _clean_token(raw_t)
+            tl = t.lower()
+            if tl in ("/c", "/k") or (tl.startswith(("/c", "/k")) and len(raw_t) > 2):
+                # `/c` payload is already unwrapped & inspected per-segment
+                break
+            if tl.startswith("/"):
+                out.append(raw_t)
+                i += 1
+                continue
+            out.extend(args[i:])
+            break
+        return out
+
+    return list(args)
+
+
 def _cmd_targets_protected(
     seg: str,
     effective_cwd: str,
@@ -1251,34 +1544,48 @@ def _cmd_targets_protected(
         return worst_lvl, worst_hit
 
     # Case 3: General mutating / dynamic / delete / move segment
+    # Priority invariant: `deny` returns immediately; `ask` is recorded as candidate (`worst_lvl`)
+    # and never short-circuits subsequent `deny` checks!
+    worst_lvl = ""
+    worst_hit = ""
+
     # 3a. Check string-concatenation & raw/deobfuscated surface against NEVER_UNLOCK / protected regexes & roots
     unconcat = re.sub(r"""['"]\s*\+\s*['"]""", "", deob)
     for variant in (seg, deob, unconcat):
         norm_v = expand_path_text(variant).replace("\\\\", "/").replace("\\", "/")
+        norm_v_slash = norm_slash(norm_v)
         for pat in cfg.hard_deny_regexes:
             if pat.search(norm_v):
                 return "deny", pat.pattern
         for root in cfg.hard_deny_roots:
             rn = norm_slash(root)
-            if rn and rn in norm_slash(norm_v):
+            if _root_in_text_boundary(rn, norm_v_slash):
                 return "deny", str(root)
     for variant in (seg, deob, unconcat):
         norm_v = expand_path_text(variant).replace("\\\\", "/").replace("\\", "/")
+        norm_v_slash = norm_slash(norm_v)
         for pat in cfg.protected_regexes:
             if pat.search(norm_v):
-                return "ask", pat.pattern
+                if not worst_lvl:
+                    worst_lvl, worst_hit = "ask", pat.pattern
         for root in cfg.protected_roots:
             rn = norm_slash(root)
-            if rn and rn in norm_slash(norm_v):
-                return "ask", str(root)
+            if _root_in_text_boundary(rn, norm_v_slash):
+                if not worst_lvl:
+                    worst_lvl, worst_hit = "ask", str(root)
 
-    # 3b. Check individual argument tokens & redirect targets resolved via `effective_cwd`
-    worst_lvl = ""
-    worst_hit = ""
-    cand_tokens = list(norm_toks[1:]) + _extract_redirect_targets(deob)
+    # 3b. Check explicit redirect targets unconditionally, then non-code argument tokens
+    for rt in _extract_redirect_targets(deob):
+        lvl, hit = classify_path_operation(rt, effective_cwd, cfg, check_ancestors=include_ancestors)
+        if lvl == "deny":
+            return "deny", hit
+        if lvl == "ask" and not worst_lvl:
+            worst_lvl, worst_hit = lvl, hit
+
+    cand_tokens = _filter_non_code_arg_tokens(head, norm_toks[1:])
     for tok in cand_tokens:
         cleaned = tok.strip("\"'`,;")
-        if not cleaned:
+        if not cleaned or _SHELL_REDIR_TOKEN_RE.match(cleaned):
             continue
         if cleaned.startswith("-"):
             low_c = cleaned.lower()
@@ -1288,14 +1595,22 @@ def _cmd_targets_protected(
                     continue
             else:
                 continue
-        if "=" in cleaned and not cleaned.startswith(("http://", "https://")):
-            _, val = cleaned.split("=", 1)
-            if val:
-                lvl, hit = classify_path_operation(val, effective_cwd, cfg, check_ancestors=include_ancestors)
-                if lvl == "deny":
-                    return "deny", hit
-                if lvl == "ask" and not worst_lvl:
-                    worst_lvl, worst_hit = lvl, hit
+        if _is_non_path_colon_token(cleaned, head=head):
+            continue
+        if "=" in cleaned:
+            key_part, val = cleaned.split("=", 1)
+            val_clean = val.strip("\"'`,;")
+            if _PLAIN_KEY_RE.fullmatch(key_part) and val_clean:
+                if _is_non_path_colon_token(val_clean, head=head):
+                    continue
+                if any(c in val_clean for c in ("/", "\\", "~", ":")):
+                    lvl, hit = classify_path_operation(val_clean, effective_cwd, cfg, check_ancestors=include_ancestors)
+                    if lvl == "deny":
+                        return "deny", hit
+                    if lvl == "ask" and not worst_lvl:
+                        worst_lvl, worst_hit = lvl, hit
+                    if _WIN_ABS_PATH_RE.match(val_clean):
+                        continue
         if any(c in cleaned for c in ("/", "\\", ".", "~", ":")) or effective_cwd:
             lvl, hit = classify_path_operation(cleaned, effective_cwd, cfg, check_ancestors=include_ancestors)
             if lvl == "deny":
@@ -1311,7 +1626,7 @@ def _cmd_targets_protected(
                         for root in cfg.protected_roots:
                             if is_same_or_under(root, cp_parent) or is_same_or_under(cp_parent, root):
                                 pn = norm_slash(cp_parent)
-                                if any(k in pn for k in ("/.gemini", "/.codex", "/.claude", "/.agents", "/.cache", "/agent-guardrails-kit", "/chezmoi")):
+                                if any(k in pn for k in ("/.gemini", "/.codex", "/.claude", "/.cursor", "/.agents", "/.cache", "/agent-guardrails-kit", "/chezmoi")):
                                     return "deny", f"wildcard:{cleaned}"
 
     # 3c. Check `effective_cwd` ONLY when the command mutates CWD implicitly (e.g. `git clean`, `git reset`,
@@ -1322,12 +1637,12 @@ def _cmd_targets_protected(
             # CWD is inside NEVER_UNLOCK (e.g. ~/.gemini/config/hooks): block mutating/dynamic execution there
             if _segment_mutates_implicit_cwd(norm_toks, seg) or SHELL_MUTATE_BODY_RE.search(seg) or head in HEAD_MUTATE_CMDS or has_redir:
                 return "deny", f"cwd={effective_cwd} ({cwd_hit})"
-        elif cwd_lvl == "ask":
+        elif cwd_lvl == "ask" and not worst_lvl:
             if _segment_mutates_implicit_cwd(norm_toks, seg):
-                return "ask", f"cwd={effective_cwd} ({cwd_hit})"
+                worst_lvl, worst_hit = "ask", f"cwd={effective_cwd} ({cwd_hit})"
             # Dynamic exec (e.g. `python -c "open('x.py','w')..."`) with explicit file-write API inside protected cwd
-            if _has_dynamic_or_subexpr(seg) and SHELL_MUTATE_BODY_RE.search(seg):
-                return "ask", f"cwd={effective_cwd} ({cwd_hit})"
+            elif _has_dynamic_or_subexpr(seg) and SHELL_MUTATE_BODY_RE.search(seg):
+                worst_lvl, worst_hit = "ask", f"cwd={effective_cwd} ({cwd_hit})"
 
     return worst_lvl, worst_hit
 
@@ -1866,14 +2181,14 @@ def _check_git_destructive(seg: str) -> tuple[str, str]:
     while i < len(toks):
         t = toks[i]
         tl = t.lower()
-        if tl == "-c" and i + 1 < len(toks):
+        if t == "-c" and i + 1 < len(toks):
             if "hookspath" in toks[i + 1].lower():
                 return "deny", "git -c core.hooksPath (hook bypass)"
             i += 2
             continue
         if tl.startswith("-c") and "hookspath" in tl:
             return "deny", "git -c core.hooksPath (hook bypass)"
-        if tl in ("-C", "--git-dir", "--work-tree"):
+        if t == "-C" or tl in ("--git-dir", "--work-tree"):
             i += 2
             continue
         if t.startswith("-"):
@@ -2132,6 +2447,10 @@ def classify_command_ex(
         inj_lvl, inj_rule, inj_reason = _check_per_cli_injection(seg, norm_toks)
         if inj_lvl == "deny":
             return "deny", inj_reason, inj_rule
+        if len(norm_toks) >= 3 and _head_basename(norm_toks[0]) == "git" and norm_toks[1] == "-C":
+            target = canonical_path(norm_toks[2].strip("\"'"), effective_cwd)
+            if not target or not any(w.is_absolute() and is_same_or_under(target, w) for w in workspace_roots):
+                return "deny", "Git query outside registered workspace", "GIT_QUERY_SCOPE"
         win_lvl, win_rule, win_reason = _check_windows_persistence_and_registry(
             seg,
             norm_toks,
@@ -2174,7 +2493,7 @@ def classify_command_ex(
     # 3. Junction / symlink creation targeting protected parents
     if LINK_CREATE_RE.search(deob):
         norm_d = expand_path_text(deob).replace("\\", "/").lower()
-        if any(k in norm_d for k in ("/.gemini", "/.codex", "/.claude", "/.agents", "/.cache", "/agent-guardrails-kit", "/chezmoi")):
+        if any(k in norm_d for k in ("/.gemini", "/.codex", "/.claude", "/.cursor", "/.agents", "/.cache", "/agent-guardrails-kit", "/chezmoi")):
             return (
                 "deny",
                 "[护栏物理防线拦截·终局禁令请勿重试] 禁止对受保护配置目录创建 Junction/符号链接绕过路径校验。",

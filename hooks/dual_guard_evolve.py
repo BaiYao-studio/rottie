@@ -90,11 +90,11 @@ def compile_rules(config):
 
     messages = config.get("messages")
     if not isinstance(messages, dict) or any(
-        not isinstance(messages.get(kind), str) or not 1 <= len(messages[kind]) <= 100
+        not isinstance(messages.get(kind), str) or not 1 <= len(messages[kind]) <= (160 if kind == "drift" else 100)
         or not messages[kind].strip() or not messages[kind].isprintable()
         for kind in (*KINDS, "both")
     ):
-        raise ValueError("每条提醒必须为 1–100 字符的单行文案")
+        raise ValueError("提醒须为非空单行文案，防覆盖最多 160 字符，其余最多 100 字符")
 
     ignore = config.get("ignore_hits", {})
     if not isinstance(ignore, dict):
