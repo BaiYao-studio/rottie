@@ -651,6 +651,140 @@ def is_same_or_under(candidate: Path, root: Path) -> bool:
 
 
 @dataclass(frozen=True)
+class ProfileIsolation:
+    root: Path
+    slot: str
+    slot_pattern: re.Pattern[str]
+    siblings: bool
+    restricted: tuple[Path, ...]
+    templates: tuple[Path, ...]
+    rules: tuple[tuple[str, re.Pattern[str], str], ...]
+    domains: tuple[str, ...]
+    port: int | None
+    other_ports: frozenset[int]
+
+    def blocked(self, raw: str, cwd: str, *, write: bool = False, tree: bool = False) -> bool:
+        if not raw.strip():
+            return True
+        path = Path(expand_path_text(raw))
+        if not path.is_absolute():
+            path = Path(cwd) / path
+        roots = self.restricted + (self.templates if write else ())
+
+        def forbidden(p: Path) -> bool:
+            if any(is_same_or_under(p, r) or (tree and is_same_or_under(r, p)) for r in roots):
+                return True
+            if not self.siblings:
+                return False
+            if tree and is_same_or_under(self.root, p):
+                return True
+            if is_same_or_under(p, self.root):
+                tail = p.parts[len(self.root.parts):]
+                if not tail:
+                    return True
+                name = tail[0]
+                return name.casefold() != self.slot.casefold() and bool(
+                    self.slot_pattern.fullmatch(name) or any(c in name for c in "*?["))
+            return False
+
+        try:
+            lexical = Path(os.path.abspath(path))
+            if forbidden(lexical):
+                return True
+            if any(c in raw for c in "*?["):
+                # Resolve only the literal prefix. A wildcard inside the fleet
+                # root must never be able to enumerate the other slots.
+                base = Path(path.anchor)
+                for part in path.parts[1:]:
+                    if any(c in part for c in "*?["):
+                        break
+                    base /= part
+                if forbidden(base) or (self.siblings and is_same_or_under(self.root, base)):
+                    return True
+                if any(is_same_or_under(root, base) for root in roots):
+                    return True
+                path = base
+            pair = resolve_canonical_strict(str(path))
+            return not pair or any(forbidden(p) for p in pair)
+        except (OSError, RuntimeError, ValueError):
+            return True
+
+
+def parse_profile_isolation(obj: object, anchor_file: Path | None = None) -> ProfileIsolation | None:
+    allowed = {"scoped_profile_roots", "slot_dir_regex", "isolate_sibling_slots",
+               "deny_read_write_paths", "deny_template_write_paths", "deny_command_regexes",
+               "require_slot_proxy_for_domains", "slot_proxy_ports"}
+    if not isinstance(obj, dict) or set(obj) - allowed:
+        raise ValueError("Invalid profile_isolation fields")
+
+    def strings(key: str) -> list[str]:
+        values = obj.get(key, [])
+        if not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values):
+            raise ValueError(f"Invalid {key}")
+        return [v.strip() for v in values]
+
+    def paths(key: str) -> tuple[Path, ...]:
+        result = tuple(Path(expand_path_text(v)) for v in strings(key))
+        if any(not p.is_absolute() or ".." in p.parts for p in result):
+            raise ValueError(f"Expected absolute paths in {key}")
+        return result
+
+    roots = paths("scoped_profile_roots")
+    pattern = obj.get("slot_dir_regex", r"^slot_[1-9]\d*$")
+    siblings = obj.get("isolate_sibling_slots", True)
+    if not roots or not isinstance(pattern, str) or not pattern.strip() or type(siblings) is not bool:
+        raise ValueError("Invalid profile scope")
+    slot_re = re.compile(pattern, re.I)
+    restricted = paths("deny_read_write_paths")
+    templates = paths("deny_template_write_paths")
+    rules = []
+    entries = obj.get("deny_command_regexes", [])
+    if not isinstance(entries, list):
+        raise ValueError("Invalid command rules")
+    for item in entries:
+        if (not isinstance(item, dict) or set(item) != {"id", "pattern", "reason"}
+                or any(not isinstance(v, str) or not v.strip() for v in item.values())):
+            raise ValueError("Invalid command rule")
+        rules.append((item["id"], re.compile(item["pattern"], re.I), item["reason"]))
+    domains = tuple(strings("require_slot_proxy_for_domains"))
+    if any(not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", d, re.I) for d in domains):
+        raise ValueError("Invalid proxy domain")
+    ports = obj.get("slot_proxy_ports", {})
+    if not isinstance(ports, dict) or any(
+        not slot_re.fullmatch(k) or type(v) is not int or not 1 <= v <= 65535 for k, v in ports.items()
+    ):
+        raise ValueError("Invalid slot proxy ports")
+    if len({k.casefold() for k in ports}) != len(ports):
+        raise ValueError("Conflicting slot proxy ports")
+    ports = {k.casefold(): v for k, v in ports.items()}
+    active = set()
+    for candidate in (os.environ.get("CODEX_HOME"), anchor_file):
+        if not candidate:
+            continue
+        home = Path(os.path.abspath(candidate))
+        for root in roots:
+            if is_same_or_under(home, root):
+                tail = home.parts[len(root.parts):]
+                if tail and slot_re.fullmatch(tail[0]):
+                    active.add((root, tail[0].casefold()))
+    if not active:
+        return None
+    if len(active) != 1:
+        raise ValueError("Conflicting profile identities")
+    root, slot = active.pop()
+    port = ports.get(slot)
+    return ProfileIsolation(root, slot, slot_re, siblings, restricted, templates, tuple(rules),
+                            domains, port, frozenset(v for v in ports.values() if v != port))
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate override key")
+    return result
+
+
+@dataclass(frozen=True)
 class GuardPolicyConfig:
     protected_roots: tuple[Path, ...]
     hard_deny_roots: tuple[Path, ...]
@@ -661,6 +795,7 @@ class GuardPolicyConfig:
     override_error: str = ""
     lease_protected_roots: tuple[Path, ...] = ()
     lease_protected_regexes: tuple[re.Pattern[str], ...] = ()
+    profile_isolation: ProfileIsolation | None = None
 
 
 def _dedup_canonical(raw_roots: list[Path]) -> tuple[Path, ...]:
@@ -862,7 +997,32 @@ _DIRECT_PARENT_TRUST_MARKERS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Injected by verified Rottie launcher (Verified.exec_module) as (Path, bytes).
+# Under Rottie's managed Verified loader, load_policy_config() consumes these
+# verified in-memory bytes directly without reopening disk or falling back.
+_VERIFIED_OVERRIDE_SNAPSHOT: tuple[Path, bytes] | None = None
+
+
+def _get_verified_override_snapshot() -> tuple[Path, bytes] | None:
+    snap = _VERIFIED_OVERRIDE_SNAPSHOT
+    if snap is not None:
+        if not (
+            isinstance(snap, tuple)
+            and len(snap) == 2
+            and isinstance(snap[0], Path)
+            and isinstance(snap[1], (bytes, bytearray))
+        ):
+            raise ValueError("Invalid verified override snapshot")
+        return snap[0], bytes(snap[1])
+    if type(globals().get("__loader__")).__name__ == "Verified":
+        raise ValueError("Missing verified override snapshot under managed Rottie loader")
+    return None
+
+
 def find_override_file(anchor_file: Path | None = None) -> Path | None:
+    snap = _get_verified_override_snapshot()
+    if snap is not None:
+        return snap[0]
     env_p = os.environ.get("AI_GUARD_LOCAL_CONFIG", "").strip()
     if env_p:
         p = Path(env_p).expanduser()
@@ -887,14 +1047,18 @@ def load_policy_config(anchor_file: Path | None = None) -> GuardPolicyConfig:
     lease_regexes: list[re.Pattern[str]] = []
     hc_pats: list[re.Pattern[str]] = []
     hc_eps: list[re.Pattern[str]] = []
+    profile = None
     ov_err = ""
 
-    ov_path = find_override_file(anchor_file)
+    snap = _get_verified_override_snapshot()
+    managed = snap is not None
+    ov_path = snap[0] if snap is not None else find_override_file(anchor_file)
     if ov_path is not None:
         hard_deny.append(ov_path)
         roots.append(ov_path)
         try:
-            raw = json.loads(ov_path.read_text(encoding="utf-8-sig"))
+            raw_text = snap[1].decode("utf-8-sig") if snap is not None else ov_path.read_text(encoding="utf-8-sig")
+            raw = json.loads(raw_text, object_pairs_hook=_unique_object)
             if not isinstance(raw, dict):
                 raise ValueError("override JSON root must be an object")
 
@@ -915,6 +1079,8 @@ def load_policy_config(anchor_file: Path | None = None) -> GuardPolicyConfig:
             staged_pats = [re.compile(p, re.I) for p in _read_str_list("extra_protected_paths")]
             staged_hc = [re.compile(p, re.I) for p in _read_str_list("high_cost_patterns")]
             staged_eps = [re.compile(p, re.I) for p in _read_str_list("high_cost_endpoints")]
+            if "profile_isolation" in raw:
+                profile = parse_profile_isolation(raw["profile_isolation"], anchor_file)
             # Commit atomically only after full validation succeeds
             lease_roots.extend(staged_roots)
             lease_regexes.extend(staged_pats)
@@ -923,6 +1089,8 @@ def load_policy_config(anchor_file: Path | None = None) -> GuardPolicyConfig:
             hc_pats.extend(staged_hc)
             hc_eps.extend(staged_eps)
         except Exception as exc:
+            if managed:
+                raise ValueError(f"Corrupt verified override snapshot {ov_path}: {exc}") from exc
             ov_err = f"Corrupt override config {ov_path}: {exc}"
             print(f"[guardrails] WARN: {ov_err}", file=sys.stderr)
 
@@ -934,6 +1102,7 @@ def load_policy_config(anchor_file: Path | None = None) -> GuardPolicyConfig:
         high_cost_patterns=tuple(hc_pats),
         high_cost_endpoints=tuple(hc_eps),
         override_error=ov_err,
+        profile_isolation=profile,
         lease_protected_roots=_dedup_canonical(lease_roots),
         lease_protected_regexes=tuple(lease_regexes),
     )

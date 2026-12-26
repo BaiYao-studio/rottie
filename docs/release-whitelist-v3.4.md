@@ -1,4 +1,4 @@
-# Rottie v3.4.0 开源发布白名单
+# Rottie v3.4.2 开源发布白名单
 
 此清单限定公开源码树。只收下列相对路径，新增文件须先审阅再逐项列入。打包时再按 `pyproject.toml` 取子集。
 
@@ -6,7 +6,7 @@
 
 以 [v3.3.0 标签](https://github.com/BaiYao-studio/rottie/tree/v3.3.0) 为基线。该版本已有终端 `status`、策略解释、快照、租约和七张业务表。
 
-- v3.4.0 的 Python CLI 在检测到 Cursor 配置目录时部署内核和规则，识别其四种事件，支持状态查询、策略解释与卸载。手动接线见[客户端指南](setup_zh.md)。四个独立脚本转交 Python CLI，默认处理已检测到的客户端，可重复指定 `--client`。共享技能全局安装，`--remove-skills` 全局生效。
+- v3.4.2 的 Python CLI 在检测到 Cursor 配置目录时部署内核和规则，识别其四种事件，支持状态查询、策略解释与卸载。手动接线见[客户端指南](setup_zh.md)。四个独立脚本转交 Python CLI，默认处理已检测到的客户端，可重复指定 `--client`。共享技能全局安装，`--remove-skills` 全局生效。
 - `guardrails.cli.collect_status(home=..., codex_home=...)` 汇总四端、数据库健康度及当日检查、耗时和拦截记录。终端 JSON 和本机看板共用这一读接口。看板仅监听 `127.0.0.1`，提供 `GET /health` 和 `GET /api/status`。保留独立离线试玩页。
 - 账本增记验证等级、命令与相关性，并用 `hook_daily_metrics` 汇总耗时。收工检查区分语法、构建、单测及相关回归，拒认空壳验证和无关窄测。命令解析减少网址、切片和端口号的误报。提示钩子可按宿主已安装的技能给出建议。
 - 清除本地专用集成、依赖和测试。公开回归套件在原九个模块上增加命令解析与看板、验证分级与 Cursor、技能提示和纠偏四个模块。
@@ -37,6 +37,7 @@ CHANGELOG.md
 CONTRIBUTING.md
 INSTALL_FOR_AI.md
 INSTALL_FOR_AI_EN.md
+llms.txt
 LICENSE
 README.md
 README_ZH.md
@@ -49,6 +50,10 @@ bin/guardrails-lease
 bin/guardrails-lease.cmd
 docs/architecture.md
 docs/architecture_zh.md
+docs/assets/cast/01_hakimi.png
+docs/assets/cast/02_dafeiyu.png
+docs/assets/cast/03_claude.png
+docs/assets/cast/04_gpt.png
 docs/images/hero-en-dark.png
 docs/images/hero-en-light.png
 docs/images/hero-zh-dark.png
@@ -65,6 +70,7 @@ docs/setup.md
 docs/setup_zh.md
 guardrails/__init__.py
 guardrails/cli.py
+guardrails/client_doctor.py
 guardrails/cmd_classifier.py
 guardrails/complexity_gate.py
 guardrails/dashboard.py
@@ -77,8 +83,11 @@ guardrails/ledger.py
 guardrails/path_guard.py
 guardrails/policy.py
 guardrails/protocol.py
+guardrails/real_e2e_gate.py
+guardrails/research_freshness_gate.py
 guardrails/sanitizer.py
 guardrails/secrets_scanner.py
+guardrails/skill_regression_gate.py
 guardrails/snapshot.py
 hooks/anti_drift_hook.py
 hooks/audit_ai_bypasses.py
@@ -90,28 +99,27 @@ hooks/self_protect_hook.py
 hooks/stop_verify_gate.py
 install.ps1
 install.sh
-llms.txt
 probes/probe_hosts.py
 pyproject.toml
 scripts/blind-review.py
-scripts/verify-guardrails.ps1
 skills/blast-radius/SKILL.md
 skills/clean-handoff/SKILL.md
 skills/deep-research/SKILL.md
+skills/deep-research/references/source-freshness-table.md
 skills/rule-hygiene/SKILL.md
 skills/verify-harness/SKILL.md
 templates/GLOBAL_RULES.md
 templates/MULTI_MODEL_ROLES.md
 tests/test_batch_b_regressions.py
 tests/test_client_selection.py
-tests/test_cross_platform.py
 tests/test_execution_receipts.py
+tests/test_rottie_feedback.py
+tests/test_cross_platform.py
 tests/test_explain_and_cli.py
 tests/test_fuzz_differential.py
 tests/test_option_a_snapshot.py
 tests/test_redteam_v2.py
 tests/test_revision_advice.py
-tests/test_rottie_feedback.py
 tests/test_skill_route_hints.py
 tests/test_v33_hardening.py
 tests/test_v34_phase1.py

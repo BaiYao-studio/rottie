@@ -1,6 +1,6 @@
 [**English**](README.md) · 简体中文
 
-# Rottie · 给 AI 的本地看门小队 · 3.4.1
+# Rottie · 给 AI 的本地看门小队 · 3.4.2
 
 [![最新发布](https://img.shields.io/github/v/release/BaiYao-studio/rottie)](https://github.com/BaiYao-studio/rottie/releases)
 [![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -14,7 +14,7 @@
 
 **装在你电脑本地的五只看门小狗**——专盯 AI 聊天写活时最常犯的五种毛病：没看原件就顺口认错、只让改一处却把好东西全盖掉、没真检查就喊“全搞定”、原地死磕打转、凭老印象瞎编不看模板。纯本地运行，毫秒级提醒，抓到失效的本地链接或缺核验就当场拦回重做。
 
-**[▶ 30 秒互动宣传试玩页](https://baiyao-studio.github.io/rottie/)**　·　**[📋 一句话交给你的 AI 先安检再装](#一句话交给你的-ai-先安检再装)**　·　**[🧭 四道关卡与 v3.0→v3.4.0 演进](docs/architecture_zh.md)**
+**[▶ 30 秒互动宣传试玩页](https://baiyao-studio.github.io/rottie/)**　·　**[📋 一句话交给你的 AI 先安检再装](#一句话交给你的-ai-先安检再装)**　·　**[🧭 四道关卡与 v3.0→v3.4.2 演进](docs/architecture_zh.md)**
 
 ## 五只机械小狗，各自盯什么？
 
@@ -86,9 +86,9 @@ python -I -S -B -X utf8 guardrails/cli.py doctor
 
 </details>
 
-## 从 v3.0 到 v3.4.0，一直在持续打磨
+## 从 v3.0 到 v3.4.2，一直在持续打磨
 
-Rottie 不是临时拼凑的提示词脚本，而是从 `v3.0` 本地账本与高危确认，一路进化到 `v3.3` 隐身留底稿与防误删红线，再到 `v3.4.0` 五狗精准分工、四端通用与本地状态面板。
+Rottie 不是临时拼凑的提示词脚本，而是从 `v3.0` 本地账本与高危确认，一路进化到 `v3.3` 隐身留底稿与防误删红线，再到 `v3.4.2` 五狗精准分工、四端通用与本地状态面板。
 
 👉 想看**四道看门关卡流程图（原生 Mermaid）+ 三代大白话升级表 + 给开发者与 AI 审查的技术锚点**，直接打开 **[技术架构与版本演进](docs/architecture_zh.md)** 或 **[更新日志](CHANGELOG.md)**。
 

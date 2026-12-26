@@ -185,6 +185,9 @@ from guardrails.protocol import (  # noqa: E402
     quality_mode,
 )
 from guardrails.sanitizer import BLOCKQUOTE_RE, FENCED_CODE_RE, instruction_text  # noqa: E402
+from guardrails.real_e2e_gate import evaluate_real_e2e_gate  # noqa: E402
+from guardrails.research_freshness_gate import evaluate_research_freshness_gate  # noqa: E402
+from guardrails.skill_regression_gate import evaluate_skill_regression_gate  # noqa: E402
 
 CODE_EXTS = {".py", ".json", ".ps1", ".sh"}
 TOTAL_BUDGET_SECONDS = 6.0
@@ -1281,6 +1284,51 @@ def main() -> int:
         failures.append("缺本轮有效测试记录·未核实。请给出实际测试结果或更正通过声明。")
     claims_done = bool(claims_done or claims_tests_passed or claims_bug_fixed)
 
+    # Gate A + Gate B + Gate C unified enforcement (strictly fail-closed, never cleared by suppressed/observe).
+    hard_gate_failures: list[str] = []
+    _e2e_res = evaluate_real_e2e_gate(
+        edited_paths=edited_paths,
+        reply=last_reply,
+        verify_cmds=(),
+        last_verify_cmd=summary.get("last_e2e_verify_cmd") or v_cmd,
+        claims_completion=True if claims_done else None,
+        e2e_verified_after_edit=summary.get("e2e_verified_after_edit", False),
+        last_code_edit_ms=summary.get("last_code_edit_ms", 0),
+        last_e2e_verify_ok_ms=summary.get("last_e2e_verify_ok_ms"),
+        e2e_exit_code=summary.get("last_e2e_exit_code"),
+    )
+    if _e2e_res.blocked:
+        hard_gate_failures.append(_e2e_res.reason)
+        failures.append(_e2e_res.reason)
+
+    _res_res = evaluate_research_freshness_gate(
+        reply=last_reply,
+        research_required=summary.get("research_required"),
+        search_offline_error=summary.get("search_offline_error"),
+    )
+    if _res_res.blocked:
+        hard_gate_failures.append(_res_res.reason)
+        failures.append(_res_res.reason)
+
+    _ab_res = evaluate_skill_regression_gate(
+        edited_paths=edited_paths,
+        reply=last_reply,
+        claims_completion=True if claims_done else None,
+        skill_ab_verified_after_edit=summary.get("skill_ab_verified_after_edit", False),
+        skill_ab_exit_code=summary.get("last_skill_ab_exit_code"),
+        last_code_edit_ms=summary.get("last_code_edit_ms", 0),
+        last_skill_ab_ok_ms=summary.get("last_skill_ab_ok_ms"),
+        skill_ab_cmd=summary.get("last_skill_ab_cmd") or "",
+        skill_ab_positive_case_passed=summary.get("skill_ab_positive_case_passed"),
+        skill_ab_negative_case_passed=summary.get("skill_ab_negative_case_passed"),
+        skill_ab_guard_reversal_red=summary.get("skill_ab_guard_reversal_red"),
+        skill_ab_no_regression=summary.get("skill_ab_no_regression"),
+        skill_ab_covered_skills=summary.get("skill_ab_covered_skills"),
+    )
+    if _ab_res.blocked:
+        hard_gate_failures.append(_ab_res.reason)
+        failures.append(_ab_res.reason)
+
     _TEST_FILE_NAME_RE = re.compile(
         r"^(?:test[^/\\]*\.py|[^/\\]+_test\.py|[^/\\]+\.(?:test|spec)\.[jt]sx?|[^/\\]+_test\.go|[^/\\]+_spec\.rb)$",
         re.I,
@@ -1401,6 +1449,10 @@ def main() -> int:
         sys.stderr.write("[Rottie] repeated Stop decision suppressed; verification remains unresolved.\n")
     if live_block_kind == "suppressed" or mode == "observe":
         failures.clear()
+    if hard_gate_failures and os.environ.get("AI_GUARDRAILS_ALLOW_HARD_GATE_OBSERVE", "") != "1":
+        for _hmsg in hard_gate_failures:
+            if _hmsg not in failures:
+                failures.append(_hmsg)
 
     if failures:
         reason = "[出门硬验收拦截] 检测到未闭环硬伤，请修复后再收工：\n- " + "\n- ".join(failures)
@@ -1419,10 +1471,21 @@ def main() -> int:
         _record_stop_metric()
         return emit_json(format_stop(protocol, True, _with_badge(reason)))
 
+    if protocol == "claude_code":
+        try:
+            from guardrails.task_pilot_bridge import on_stop as _tp_on_stop
+
+            tp_reason = _tp_on_stop(protocol, data, explicit_host=explicit_host)
+            if tp_reason:
+                _record_stop_metric()
+                return emit_json(format_stop(protocol, True, _with_badge(tp_reason)))
+        except BaseException:
+            pass
+
     def _is_core_script_path(path_obj: Path) -> bool:
         norm = str(path_obj).replace("\\", "/").lower()
         return path_obj.suffix.lower() in {".py", ".ps1", ".sh"} and any(
-            seg in norm for seg in ("/scripts/", "/tools/agent-guardrails-kit/")
+            seg in norm for seg in ("/scripts/", "/tools/agent-guardrails-kit/", "/tools/task-pilot/", "/自动化/")
         )
 
     if is_delegate_turn:
@@ -1446,6 +1509,11 @@ def main() -> int:
             )
         except Exception:
             pass
+    try:
+        from guardrails.native_links import stopped
+        stopped(protocol, data)
+    except Exception as exc:
+        sys.stderr.write("[native-links] stop observer unavailable: " + type(exc).__name__ + "\n")
     _record_stop_metric()
     return emit_json({})
 

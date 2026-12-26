@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rottie"
-version = "3.4.1"
+version = "3.4.2"
 description = "Local guardrails for AI coding assistants that flag missing files, catch unverified completion claims and help preserve approved edits in Antigravity, Codex, Claude Code and Cursor."
 readme = "README.md"
 license = "GPL-3.0-only"
@@ -109,8 +109,10 @@ packages = ["guardrails"]
 "bin/guardrails-explain.cmd" = "guardrails/_kit_data/bin/guardrails-explain.cmd"
 "probes/probe_hosts.py" = "guardrails/_kit_data/probes/probe_hosts.py"
 "scripts/blind-review.py" = "guardrails/_kit_data/scripts/blind-review.py"
+"skills/clean-handoff/references/red-zone-recovery.md" = "guardrails/_kit_data/skills/clean-handoff/references/red-zone-recovery.md"
 "skills/clean-handoff/SKILL.md" = "guardrails/_kit_data/skills/clean-handoff/SKILL.md"
 "skills/deep-research/SKILL.md" = "guardrails/_kit_data/skills/deep-research/SKILL.md"
+"skills/deep-research/references/source-freshness-table.md" = "guardrails/_kit_data/skills/deep-research/references/source-freshness-table.md"
 "skills/verify-harness/SKILL.md" = "guardrails/_kit_data/skills/verify-harness/SKILL.md"
 "skills/blast-radius/SKILL.md" = "guardrails/_kit_data/skills/blast-radius/SKILL.md"
 "skills/rule-hygiene/SKILL.md" = "guardrails/_kit_data/skills/rule-hygiene/SKILL.md"
@@ -129,9 +131,15 @@ include = [
   "/skills/blast-radius/SKILL.md",
   "/skills/rule-hygiene/SKILL.md",
   "/skills/clean-handoff/SKILL.md",
+  "/skills/clean-handoff/references/red-zone-recovery.md",
   "/skills/deep-research/SKILL.md",
+  "/skills/deep-research/references/source-freshness-table.md",
   "/templates",
   "/tests",
+  "/docs/assets/cast/01_hakimi.png",
+  "/docs/assets/cast/02_dafeiyu.png",
+  "/docs/assets/cast/03_claude.png",
+  "/docs/assets/cast/04_gpt.png",
   "/docs/images/hero-en-dark.png",
   "/docs/images/hero-en-light.png",
   "/docs/images/hero-zh-dark.png",

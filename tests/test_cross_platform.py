@@ -298,7 +298,7 @@ class TestBlindReviewCli(unittest.TestCase):
                 python = token.group(1).replace("C:/Program Files/Python312/python.exe",
                                                 Path(sys.executable).as_posix().replace("'", "''"))
                 hooks = json.loads(re.search(r"```json\s*\n(.*?)\n```", text, re.S).group(1))["hooks"]
-                self.assertEqual(set(hooks), {"UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"})
+                self.assertEqual(set(hooks), {"UserPromptSubmit", "PreCompact", "PostCompact", "PreToolUse", "PostToolUse", "Stop"})
                 for event, groups in hooks.items():
                     cmd = groups[0]["hooks"][0]["command"]
                     script = re.search(r"/([a-z_]+\.py)\"", cmd).group(1)

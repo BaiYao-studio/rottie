@@ -35,6 +35,7 @@ from pathlib import Path
 
 from .path_guard import (
     GuardPolicyConfig,
+    ProfileIsolation,
     ReparsePointError,
     UntrustedPathError,
     assert_no_reparse_point_ancestry,
@@ -2389,6 +2390,83 @@ def _check_fs_destructive(
     return "ask", label
 
 
+_NETWORK_TOOL = re.compile(
+    r"(?<![\w.-])(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|python[w\d.]*|py|node|"
+    r"nodejs|http|httpie|requests|fetch|webclient|httpclient|git|pip\d*|npm|openssl|nc|ssh)(?:\.exe)?\b", re.I)
+_PROXY_OPTION = re.compile(r"""(?:^|\s)(?:-x|--proxy|(?i:-proxy))(?:\s+|=)["']?([^\s'"]+)""")
+_PATH_ARG = re.compile(r"""["']([^"'\r\n]+)["']|([^\s"'<>|;,()=]+)""")
+
+
+def _proxy_denied(seg: str, profile: ProfileIsolation) -> bool:
+    if not profile.domains or not _NETWORK_TOOL.search(seg):
+        return False
+    if not any(re.search(r"(?<![\w-])" + re.escape(d) + r"(?![\w-])", seg, re.I)
+               for d in profile.domains):
+        return False
+    if not profile.port or re.search(r"(?i)--no-?proxy|--next\b|\bno_proxy\s*=|\s#|--config\b", seg):
+        return True
+    options = _PROXY_OPTION.findall(seg)
+    if len(options) != 1:
+        return True
+    endpoint = rf"(?:(?:https?|socks5h?)://)?(?:localhost|127\.0\.0\.1):{profile.port}/?"
+    if not re.fullmatch(endpoint, options[0], re.I):
+        return True
+    # Only accept switches belonging to clients which implement them.
+    head = _NETWORK_TOOL.search(seg).group().lower().removesuffix(".exe")
+    option = _PROXY_OPTION.search(seg).group().lstrip().split("=")[0].split()[0]
+    return not ((head == "curl" and option in {"-x", "--proxy"}) or
+                (head in {"iwr", "irm", "invoke-webrequest", "invoke-restmethod"} and option.lower() == "-proxy"))
+
+
+def _profile_command(cmd: str, cwd: str, segments: list[str], wrappers: set[str],
+                     profile: ProfileIsolation) -> tuple[str, str, str] | None:
+    if cwd and profile.blocked(cwd, ""):
+        return "deny", "Restricted working directory", "NEVER_UNLOCK_PROFILE_PATH"
+    for seg in [cmd, *segments]:
+        for rule, pattern, reason in profile.rules:
+            if pattern.search(seg):
+                return "deny", reason, "NEVER_UNLOCK_PROFILE_" + rule
+        if any(re.search(rf"(?<!\d){p}(?!\d)", seg) for p in profile.other_ports):
+            return "deny", "Foreign proxy port", "NEVER_UNLOCK_PROFILE_PROXY"
+    for seg in segments:
+        if seg in wrappers:
+            continue
+        if _proxy_denied(seg, profile):
+            return "deny", "Explicit slot proxy required", "NEVER_UNLOCK_PROFILE_PROXY"
+        write = not _is_pure_readonly_segment(seg)
+        if write and cwd and profile.blocked(cwd, "", write=True):
+            return "deny", "Restricted working directory", "NEVER_UNLOCK_PROFILE_PATH"
+        tree = bool(re.search(r"(?i)\b(?:rm|mv|rd|del|move|rmdir|remove-item|move-item|"
+                              r"get-childitem|ls|dir|find|rg|grep|copy-item|cp|robocopy)\b", seg))
+        # Scan embedded literals as well as argv, including escaped Windows script strings.
+        surface = seg.replace("\\\"", '"').replace("\\\\", "\\")
+        normalized = norm_slash(expand_path_text(surface))
+        roots = profile.restricted + (profile.templates if write else ())
+        if any(_root_in_text_boundary(norm_slash(root), normalized) for root in roots):
+            return "deny", "Restricted path in command", "NEVER_UNLOCK_PROFILE_PATH"
+        if profile.siblings:
+            # Also find nested paths in interpreter source and quoted argv.
+            for tail in normalized.split(norm_slash(profile.root) + "/")[1:]:
+                name = re.split(r"""[/\s'"<>;,)|]""", tail, 1)[0]
+                if profile.slot_pattern.fullmatch(name) and name.casefold() != profile.slot:
+                    return "deny", "Sibling path in command", "NEVER_UNLOCK_PROFILE_PATH"
+        for match in _PATH_ARG.finditer(surface):
+            arg = match.group(1) or match.group(2)
+            if "://" in arg and not arg.lower().startswith("file://"):
+                continue
+            if arg.lower().startswith("file://"):
+                arg = arg[7:]
+            if not ("/" in arg or "\\" in arg or arg.startswith(("$", "%", "~"))
+                    or arg in (".", "..") or (cwd and not arg.startswith("-") and
+                    any(Path(cwd) / arg == p for p in roots))):
+                continue
+            if arg.startswith("-") or (arg.startswith("/") and os.name == "nt" and "/" not in arg[1:] and "\\" not in arg):
+                continue
+            if profile.blocked(arg, cwd, write=write, tree=tree):
+                return "deny", "Restricted path in command", "NEVER_UNLOCK_PROFILE_PATH"
+    return None
+
+
 def classify_command_ex(
     cmd: str,
     effective_cwd: str,
@@ -2432,6 +2510,13 @@ def classify_command_ex(
         if not next_frontier:
             break
         frontier = next_frontier
+
+    if cfg.override_error:
+        return "deny", "Invalid guard override", "NEVER_UNLOCK_CONFIG_DENY"
+    if cfg.profile_isolation:
+        denied = _profile_command(cmd, effective_cwd, all_segs, unwrapped_parents, cfg.profile_isolation)
+        if denied:
+            return denied
 
     # 0. Block AI self-grant / self-reset of Stage-Only leases (NEVER_UNLOCK)
     if LEASE_CLI_MUTATE_RE.search(deob) or LEASE_CLI_MUTATE_RE.search(cmd):

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -495,9 +496,61 @@ def _join_with_cwd(raw_path: str, base_cwd: str) -> str:
     return str(p)
 
 
+def crossnode_call(tool: str, inp: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    name = tool.lower()
+    if name == "call_mcp_tool" and str(inp.get("ServerName")).lower() == "crossnode":
+        name = str(inp.get("ToolName") or "").lower()
+        args = inp.get("Arguments", {})
+        if isinstance(args, str):
+            args = json.loads(args)
+        if not isinstance(args, dict) or not name:
+            raise ValueError("Invalid Crossnode arguments")
+        inp = args
+    elif not name.startswith(("mcp__crossnode__", "mcp_crossnode_", "crossnode_")):
+        return "", inp
+    return re.sub(r"^(?:mcp__crossnode__|mcp_crossnode_|crossnode_)", "", name), inp
+
+
+def _base(args: dict[str, Any], cwd: str) -> str:
+    value = args.get("cwd") or args.get("workdir")
+    return _join_with_cwd(value, cwd) if isinstance(value, str) and value.strip() else cwd
+
+
+def extract_read_entries(tool: str, inp: dict[str, Any], hook_cwd: str = "") -> list[str]:
+    name, args = crossnode_call(tool, inp)
+    cwd = _base(args, hook_cwd)
+    paths = []
+    if name in {"files_read", "files_stat", "images_read"}:
+        if not isinstance(args.get("paths", []), list) or not isinstance(args.get("items", []), list):
+            raise ValueError("Invalid Crossnode read targets")
+        paths.extend(args.get("paths", []))
+        paths.extend(item["path"] for item in args.get("items", []))
+    elif name in {"files_list", "files_search", "documents_read", "video_frames", "rules_read"}:
+        if args.get("path"):
+            paths.append(args["path"])
+        elif name in {"files_list", "files_search"}:
+            paths.append(".")
+    elif tool.lower() in {"read_file", "read", "glob", "grep", "ls"}:
+        paths.extend(args[k] for k in ("file_path", "path", "Path", "filePath", "absolute_path", "TargetFile", "directory")
+                     if args.get(k))
+        if tool.lower() == "glob" and args.get("pattern"):
+            paths.append(args["pattern"])
+        if not paths:
+            paths.append(".")
+    return [_join_with_cwd(path, cwd) for path in paths]
+
+
 def extract_write_entries(tool: str, inp: dict[str, Any], hook_cwd: str = "") -> list[tuple[str, bool]]:
     """Extract `(joined_path, is_delete_or_move)` entries covering add/overwrite/rename/move/delete."""
     entries: list[tuple[str, bool]] = []
+    name, args = crossnode_call(tool, inp)
+    if name in {"changes_apply", "changes_restore", "artifacts_save"}:
+        cwd = _base(args, hook_cwd)
+        if args.get("path"):
+            entries.append((_join_with_cwd(args["path"], cwd), args.get("delete") is True))
+        for item in args.get("files", []):
+            entries.append((_join_with_cwd(item["path"], cwd), item.get("delete") is True))
+        return entries
     raw_args = inp.get("Arguments") if tool == "call_mcp_tool" else None
     if isinstance(raw_args, str):
         try:
@@ -593,8 +646,17 @@ def extract_command_entries(tool: str, inp: dict[str, Any], hook_cwd: str = "") 
             "has_dag_refs": has_refs,
         })
 
+    name, args = crossnode_call(tool, inp)
+    if name == "commands_exec":
+        exe, argv = args["executable"], args.get("args", [])
+        if not isinstance(exe, str) or not exe.strip() or not isinstance(argv, list):
+            raise ValueError("Invalid Crossnode command")
+        cmd = subprocess.list2cmdline([exe, *argv])
+        _add(cmd, _base(args, hook_cwd), "mcp_shell", False, False)
+        return results
+
     if tool in RUN_TOOLS:
-        base_cwd = inp.get("cwd") if isinstance(inp.get("cwd"), str) and inp.get("cwd").strip() else hook_cwd
+        base_cwd = _base(inp, hook_cwd)
         tl = tool.lower()
         if tl == "powershell" or (tl == "run_command" and os.name == "nt"):
             eng = "powershell"
@@ -608,6 +670,8 @@ def extract_command_entries(tool: str, inp: dict[str, Any], hook_cwd: str = "") 
             v = inp.get(k)
             if isinstance(v, str) and v.strip():
                 _add(v, base_cwd, eng, False, False)
+            elif k == "command" and isinstance(v, list) and v:
+                _add(subprocess.list2cmdline(v), base_cwd, eng, False, False)
         arr = inp.get("commands")
         if isinstance(arr, list):
             multi = len(arr) > 1

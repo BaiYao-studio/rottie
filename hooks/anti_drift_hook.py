@@ -1079,6 +1079,13 @@ def handle(data: dict, explicit_host: str = "") -> dict:
     else:
         raw_ev = str(data.get("hook_event_name") or data.get("hookEventName") or "").strip()
         if raw_ev in ("PreCompact", "PostCompact"):
+            if not is_subagent_call(data):
+                try:
+                    from guardrails.task_pilot_bridge import on_compact as _tp_on_compact
+
+                    _tp_on_compact(protocol, raw_ev, data)
+                except BaseException:
+                    pass
             return {}
         prompt = _identity(data, "prompt", "user_prompt", "lastUserInput")
         session = _identity(data, "session_id", "conversationId", "transcript_path")
@@ -1261,6 +1268,30 @@ def handle(data: dict, explicit_host: str = "") -> dict:
                 else:
                     combined_notices.append(warn_txt)
                 user_card = f"{user_card}\n{warn_txt}".strip() if user_card else warn_txt
+
+    # Stage 3 (Post-ALLOW lazy-import Fail-Open, ONLY on is_new_turn so duplicate prompts never wipe turn_has_writes)
+    if is_new_turn:
+        is_offline_prompt = _offline(view)
+        try:
+            from guardrails.task_pilot_bridge import on_prompt as _tp_on_prompt
+            tp_notice = _tp_on_prompt(
+                protocol,
+                data,
+                is_first_turn=bool(int(cur.get("turn") or 0) == 1 and not is_offline_prompt),
+                cwd=skill_cwd,
+            )
+            if tp_notice:
+                combined_notices.append(tp_notice)
+        except BaseException as exc:
+            sys.stderr.write("[task-pilot] prompt observer unavailable: " + type(exc).__name__ + "\n")
+        try:
+            if not is_offline_prompt:
+                from guardrails.native_links import notice
+                state_notice = notice(protocol, data, skill_cwd, int(cur.get("turn") or 0) == 1)
+                if state_notice:
+                    combined_notices.append(state_notice)
+        except Exception as exc:
+            sys.stderr.write("[native-links] prompt observer unavailable: " + type(exc).__name__ + "\n")
 
     final_msg = "\n".join(dict.fromkeys(m for m in combined_notices if m.strip()))
     if observing:

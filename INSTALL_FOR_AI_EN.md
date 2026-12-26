@@ -1,4 +1,4 @@
-# Rottie safety checklist for AI installers · 3.4.1
+# Rottie safety checklist for AI installers · 3.4.2
 
 [简体中文](INSTALL_FOR_AI.md) · [Home](README.md)
 

@@ -100,6 +100,15 @@ CREATE TABLE IF NOT EXISTS turn_ledgers (
     last_verify_tier        INTEGER NOT NULL DEFAULT 0,
     last_verify_cmd         TEXT NOT NULL DEFAULT '',
     last_verify_related     INTEGER NOT NULL DEFAULT 1 CHECK (last_verify_related IN (0, 1)),
+    last_e2e_verify_ok_ms   INTEGER NOT NULL DEFAULT 0,
+    last_e2e_exit_code      INTEGER,
+    last_e2e_verify_cmd     TEXT NOT NULL DEFAULT '',
+    e2e_verified_after_edit INTEGER NOT NULL DEFAULT 0 CHECK (e2e_verified_after_edit IN (0, 1)),
+    last_skill_ab_ok_ms     INTEGER NOT NULL DEFAULT 0,
+    last_skill_ab_exit_code INTEGER,
+    last_skill_ab_cmd       TEXT NOT NULL DEFAULT '',
+    skill_ab_verified_after_edit INTEGER NOT NULL DEFAULT 0 CHECK (skill_ab_verified_after_edit IN (0, 1)),
+    skill_ab_evidence_json  TEXT NOT NULL DEFAULT '{}',
     edited_files_json       TEXT NOT NULL DEFAULT '[]',
     seen_call_ids_json      TEXT NOT NULL DEFAULT '[]',
     code_gate_retries       INTEGER NOT NULL DEFAULT 0,
@@ -193,16 +202,19 @@ def _enforce_journal_mode(conn: sqlite3.Connection) -> str:
     return actual
 
 
-def _backup_db_before_migration(db_file: Path, tag: str = "v4") -> str:
+def _backup_db_before_migration(db_file: Path, tag: str = "v4", *, strict: bool = False) -> str:
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return ""
     bak = db_file.with_name(f"{db_file.name}.{tag}.bak")
     if not bak.exists():
         try:
             shutil.copy2(db_file, bak)
-            return str(bak)
-        except OSError:
+        except OSError as exc:
+            if strict:
+                raise RuntimeError(f"Mandatory pre-migration DB backup failed: {bak}") from exc
             return ""
+    if strict and (not bak.is_file() or bak.stat().st_size == 0):
+        raise RuntimeError(f"Mandatory pre-migration DB backup is missing or empty: {bak}")
     return str(bak)
 
 
@@ -245,6 +257,37 @@ def _ensure_v34_ledger_columns(conn: sqlite3.Connection) -> None:
     ]
     if not missing:
         return
+    with immediate_tx(conn) as cur:
+        cur_cols = {r[1] for r in cur.execute("PRAGMA table_info(turn_ledgers)")}
+        for name, ddl in missing:
+            if name not in cur_cols:
+                cur.execute(f"ALTER TABLE turn_ledgers ADD COLUMN {name} {ddl}")
+
+
+def _ensure_v35_gate_abc_columns(conn: sqlite3.Connection, db_file: Path | None = None) -> None:
+    """Idempotent zero-rebuild additive column ensure for Gate A + Gate C proofs."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(turn_ledgers)")}
+    missing = [
+        (name, ddl)
+        for name, ddl in (
+            ("last_e2e_verify_ok_ms", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_e2e_exit_code", "INTEGER"),
+            ("last_e2e_verify_cmd", "TEXT NOT NULL DEFAULT ''"),
+            ("e2e_verified_after_edit", "INTEGER NOT NULL DEFAULT 0 CHECK (e2e_verified_after_edit IN (0, 1))"),
+            ("last_skill_ab_ok_ms", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_skill_ab_exit_code", "INTEGER"),
+            ("last_skill_ab_cmd", "TEXT NOT NULL DEFAULT ''"),
+            ("skill_ab_verified_after_edit", "INTEGER NOT NULL DEFAULT 0 CHECK (skill_ab_verified_after_edit IN (0, 1))"),
+            ("skill_ab_evidence_json", "TEXT NOT NULL DEFAULT '{}'"),
+        )
+        if name not in cols
+    ]
+    if not missing:
+        return
+    if db_file is not None and db_file.is_file() and db_file.stat().st_size > 0:
+        bak_path = _backup_db_before_migration(db_file, "v35", strict=True)
+        if not bak_path:
+            raise RuntimeError(f"Mandatory v35 pre-migration backup returned empty path for {db_file}")
     with immediate_tx(conn) as cur:
         cur_cols = {r[1] for r in cur.execute("PRAGMA table_info(turn_ledgers)")}
         for name, ddl in missing:
@@ -385,6 +428,7 @@ def connect(
         if auto_migrate_v5:
             _apply_v5_migration_tx(conn, p, backup=True)
             _ensure_v34_ledger_columns(conn)
+            _ensure_v35_gate_abc_columns(conn, p)
         return conn
     except BaseException:
         try:

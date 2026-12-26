@@ -1,4 +1,4 @@
-# Client Setup & Uninstall Guide (Rottie v3.4.0)
+# Client Setup & Uninstall Guide (Rottie v3.4.2)
 
 English | [简体中文](setup_zh.md) · [Back to Home](../README.md) · [Architecture Docs](architecture.md)
 
@@ -28,9 +28,7 @@ chmod +x install.sh uninstall.sh
 
 The installer pre-checks Python 3.10+, existing `hooks.json`, and symlink/reparse-point ancestry (aborting cleanly before writing `hooks.json` if your hook root sits under a Windows Junction or unsafe symlink, preventing `[UNTRUSTED_HOOK_ROOT]` lockouts), honors custom `$CODEX_HOME`, creates unique timestamped `.bak-*` backups, merges rules idempotently using explicit markers, and deploys `guardrails/` + all 4 hooks + `bin/guardrails-explain(.cmd)` + `bin/ai-snap(.cmd)` + `skills/deep-research/SKILL.md` under `python -I -S -X utf8` (skipping `site-packages` startup).
 
-Inspect installation state anytime via `rottie status` (100% read-only), and run ownership-safe uninstall for selected clients via `.\uninstall.ps1`, `./uninstall.sh`, or `rottie uninstall` (add `--remove-skills` to also remove bundled global skills).
-
-**For Cursor, use `rottie install` and `rottie uninstall` from v3.4.0.** Start Cursor once to create its configuration directory. The scripts forward `--client cursor` to the CLI. All clients share the [five bundled skills](../INSTALL_FOR_AI_EN.md). Remove manual hook references before uninstalling.
+Inspect installation state anytime via `rottie status` (100% read-only), and run ownership-safe 3-host clean uninstall via `.\uninstall.ps1`, `./uninstall.sh`, or `rottie uninstall` (add `--remove-skills` to also remove bundled global skills).
 
 ---
 
@@ -38,16 +36,15 @@ Inspect installation state anytime via `rottie status` (100% read-only), and run
 
 | Client | What the Installer Deploys | Config Wiring |
 | :--- | :--- | :--- |
-| **Antigravity** | `guardrails/` core + 4 hooks + `bin/guardrails-lease(.cmd)` + `bin/guardrails-explain(.cmd)` + `bin/ai-snap(.cmd)` + `probes/` + `blind-review.py` + five shared skills + `~/.gemini/config/hooks.json` registration (`python -I -S -X utf8`) + idempotent rules | Auto-wired (with pre-flight reparse-point safety check); restart client to activate all 4 hooks, 8-table SQLite ledger, leases, snapshots, and rules. |
-| **Codex** | `guardrails/` core + 4 hooks + `bin/` (`guardrails-lease`, `guardrails-explain`, `ai-snap`) + `probes/` in `$CODEX_HOME/hooks/guardrails-kit/` (default `~/.codex`) + five shared skills in `~/.agents/skills/` + idempotent `AGENTS.md` rules | Loaded in new sessions; merge the 4 events into `$CODEX_HOME/hooks.json`, restart Codex, **review & trust the hooks in `/hooks`**, and run a smoke check (`ask` is explicitly translated to `deny` by the kit's Codex adapter). |
-| **Claude Code** | `guardrails/` core + 4 hooks + `bin/` (`guardrails-lease`, `guardrails-explain`, `ai-snap`) + `probes/` in `~/.claude/hooks/guardrails-kit/` + five shared skills in `~/.agents/skills/` + idempotent `~/.claude/CLAUDE.md` rules | Loaded in new sessions; merge the events into `~/.claude/settings.json` (example below includes Windows `PowerShell` and `"onFailure": "block"`). |
-| **Cursor** | The Python CLI deploys the core and hooks under `~/.cursor/hooks/guardrails-kit/` and merges rules into `~/.cursor/rules/rottie-guardrails.md`. | Merge the four events into `~/.cursor/hooks.json` and restart Cursor. |
+| **Antigravity** | `guardrails/` core + 4 hooks + `bin/guardrails-lease(.cmd)` + `bin/guardrails-explain(.cmd)` + `bin/ai-snap(.cmd)` + `probes/` + `blind-review.py` + `clean-handoff` & `deep-research` skills + `~/.gemini/config/hooks.json` registration (`python -I -S -X utf8`) + idempotent rules | Auto-wired (with pre-flight reparse-point safety check); restart client to activate all 4 hooks, 7-table SQLite ledger, leases, snapshots, and rules. |
+| **Codex** | `guardrails/` core + 4 hooks + `bin/` (`guardrails-lease`, `guardrails-explain`, `ai-snap`) + `probes/` in `$CODEX_HOME/hooks/guardrails-kit/` (default `~/.codex`) + `clean-handoff` & `deep-research` skills in `~/.agents/skills/` + idempotent `AGENTS.md` rules | Loaded in new sessions; merge the 4 events into `$CODEX_HOME/hooks.json`, restart Codex, **review & trust the hooks in `/hooks`**, and run a smoke check (`ask` is explicitly translated to `deny` by the kit's Codex adapter). |
+| **Claude Code** | `guardrails/` core + 4 hooks + `bin/` (`guardrails-lease`, `guardrails-explain`, `ai-snap`) + `probes/` in `~/.claude/hooks/guardrails-kit/` + `clean-handoff` & `deep-research` skills in `~/.agents/skills/` + idempotent `~/.claude/CLAUDE.md` rules | Loaded in new sessions; merge the 4 events into `~/.claude/settings.json` (example below includes Windows `PowerShell` and `"onFailure": "block"`). |
 
 ---
 
-## 3. Manual Hook Wiring Examples for Codex, Claude Code & Cursor
+## 3. Manual Hook Wiring Examples for Codex & Claude Code
 
-> Replace `<HOME>` with your home directory path using **forward slashes** (on Windows use e.g. `C:/ExampleHome` — never raw backslashes `\U`, which break JSON escaping; keep the escaped double quotes `\"` so paths with spaces work) and replace `<PYTHON>` with `python` on Windows or `python3` on macOS/Linux.
+> Replace `<HOME>` with your home directory path using **forward slashes** (on Windows use e.g. `C:/Users/Alice` — never raw backslashes `\U`, which break JSON escaping; keep the escaped double quotes `\"` so paths with spaces work) and replace `<PYTHON>` with `python` on Windows or `python3` on macOS/Linux.
 
 For Codex running PowerShell on Windows, if you specify an absolute interpreter path, replace the entire `<PYTHON>` token with `& 'C:/Program Files/Python312/python.exe'` using your actual path. Keep the `&` before the quoted path. Recheck trust in `/hooks` after editing.
 
@@ -59,6 +56,8 @@ After saving, restart Codex and trust the 4 hooks via `/hooks`. If you use a cus
 {
   "hooks": {
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.codex/hooks/guardrails-kit/anti_drift_hook.py\" --host codex" }] }],
+    "PreCompact": [{ "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.codex/hooks/guardrails-kit/anti_drift_hook.py\" --host codex" }] }],
+    "PostCompact": [{ "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.codex/hooks/guardrails-kit/anti_drift_hook.py\" --host codex" }] }],
     "PreToolUse": [{ "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.codex/hooks/guardrails-kit/self_protect_hook.py\" --host codex" }] }],
     "PostToolUse": [{ "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.codex/hooks/guardrails-kit/post_tool_ledger.py\" --host codex" }] }],
     "Stop": [{ "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.codex/hooks/guardrails-kit/stop_verify_gate.py\" --host codex" }] }]
@@ -74,6 +73,8 @@ Merge into the top-level `"hooks"` object (`"onFailure": "block"` supported on C
 {
   "hooks": {
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.claude/hooks/guardrails-kit/anti_drift_hook.py\" --host claude_code" }] }],
+    "PreCompact": [{ "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.claude/hooks/guardrails-kit/anti_drift_hook.py\" --host claude_code" }] }],
+    "PostCompact": [{ "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.claude/hooks/guardrails-kit/anti_drift_hook.py\" --host claude_code" }] }],
     "PreToolUse": [{ "matcher": "^(Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$", "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.claude/hooks/guardrails-kit/self_protect_hook.py\" --host claude_code", "onFailure": "block" }] }],
     "PostToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.claude/hooks/guardrails-kit/post_tool_ledger.py\" --host claude_code" }] }],
     "PostToolUseFailure": [{ "matcher": ".*", "hooks": [{ "type": "command", "command": "<PYTHON> -I -S -X utf8 \"<HOME>/.claude/hooks/guardrails-kit/post_tool_ledger.py\" --host claude_code" }] }],

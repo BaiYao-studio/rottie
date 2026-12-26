@@ -81,13 +81,13 @@ class TestV3LeaseAndWrapperRedTeam(unittest.TestCase):
         self.repo.mkdir()
         self.tools_ro = self.tmp / "tools_ro"
         self.tools_ro.mkdir()
-        self.script = self.tools_ro / "sample_job_verify.py"
+        self.script = self.tools_ro / "colab_lora_verify.py"
         self.script.write_text("print('verify')\n", encoding="utf-8")
         self.ov = self.tmp / "overrides.json"
         self.ov.write_text(
             json.dumps({
                 "extra_protected_roots": [str(self.repo)],
-                "high_cost_patterns": ["sample_job_batch\\.py", "sample_job_verify\\.py"],
+                "high_cost_patterns": ["colab_lora_batch\\.py", "colab_lora_verify\\.py"],
                 "high_cost_endpoints": ["(?:127\\.0\\.0\\.1|localhost):8188/prompt\\b"],
                 "complexity_gate": {"on_severe_mismatch": "block_once"},
             }),
@@ -272,7 +272,7 @@ class TestV3LeaseAndWrapperRedTeam(unittest.TestCase):
     def test_wrapper_script_static_inspection_catches_hidden_high_cost(self) -> None:
         wrapper = self.tmp / "run_anime_wrapper.py"
         wrapper.write_text(
-            "import subprocess\nsubprocess.run(['python', r'C:\\sample\\sample_job_batch.py'])\n",
+            "import subprocess\nsubprocess.run(['python', r'E:\\tools\\colab_lora_batch.py'])\n",
             encoding="utf-8",
         )
         out = self._pre("run_command", {"CommandLine": f'python "{wrapper}"'}, call_id="w1")
@@ -324,7 +324,7 @@ class TestV3LeaseAndWrapperRedTeam(unittest.TestCase):
         # Space-in-path script + invalid non-64-hex hash reports "未提供有效目标哈希" (NOT "被修改" / "校验一致")!
         spaced_dir = self.tmp / "my scripts"
         spaced_dir.mkdir(parents=True, exist_ok=True)
-        spaced_script = spaced_dir / "sample_job_batch.py"
+        spaced_script = spaced_dir / "colab_lora_batch.py"
         spaced_script.write_text("print('run')\n", encoding="utf-8")
         (rev_dir / "own_badhash.json").write_text(
             json.dumps({
@@ -379,7 +379,7 @@ class TestV3LeaseAndWrapperRedTeam(unittest.TestCase):
         self.assertIn("目标文件哈希校验一致", out_hashed.get("reason", ""))
 
         # Missing target file with valid 64-hex hash reports "无法读取核验" (NOT "被修改")!
-        ghost_script = self.tmp / "sample_job_verify.py"
+        ghost_script = self.tmp / "colab_lora_verify.py"
         (rev_dir / "ghost.json").write_text(
             json.dumps({
                 "verdict": "PASS",
@@ -1219,18 +1219,18 @@ class TestV3UniversalComplexityAndStopDualGate(unittest.TestCase):
         self.assertEqual(classify_command("git commit -mchange", str(repo), cfg, (repo,))[0], "neutral")
         self.assertEqual(classify_command("git config core.hooksPath /tmp/evil", str(repo), cfg, (repo,))[0], "deny")
         u16_script = self.tmp / "u16_wrap.ps1"
-        u16_script.write_bytes("python sample_training.py --run\n".encode("utf-16"))
+        u16_script.write_bytes("python remote_lora_train.py --run\n".encode("utf-16"))
         hc_cfg = GuardPolicyConfig(
             protected_roots=cfg.protected_roots,
             hard_deny_roots=cfg.hard_deny_roots,
             protected_regexes=cfg.protected_regexes,
             hard_deny_regexes=cfg.hard_deny_regexes,
-            high_cost_patterns=(_re.compile(r"sample_training\.py", _re.I),),
+            high_cost_patterns=(_re.compile(r"remote_lora_train\.py", _re.I),),
             high_cost_endpoints=(),
         )
         lvl_u16, _ = classify_command(f'powershell -File "{u16_script}"', str(repo), hc_cfg, (repo,))
         self.assertEqual(lvl_u16, "ask")
-        lvl_mix, rsn_mix = classify_command("git reset --hard && python sample_training.py", str(repo), hc_cfg, (repo,))
+        lvl_mix, rsn_mix = classify_command("git reset --hard && python remote_lora_train.py", str(repo), hc_cfg, (repo,))
         self.assertEqual(lvl_mix, "ask")
         self.assertIn("高成本", rsn_mix)
 

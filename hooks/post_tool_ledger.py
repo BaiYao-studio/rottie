@@ -156,6 +156,14 @@ def main() -> int:
         data, _ = read_stdin_json()
         protocol = detect_protocol(data, explicit_host)
         record_post_tool(data, explicit_host=explicit_host)
+        try:
+            from guardrails.task_pilot_bridge import on_post_tool as _tp_on_post_tool
+
+            tp_out = _tp_on_post_tool(protocol, data)
+            if isinstance(tp_out, dict) and tp_out and protocol != "antigravity":
+                out_obj = tp_out
+        except BaseException:
+            pass
         if protocol != "antigravity":
             try:
                 from guardrails.protocol import extract_tool_call, extract_write_paths
@@ -166,7 +174,7 @@ def main() -> int:
                     Path(w).name for w in _written
                     if Path(w).suffix.lower() in {".py", ".ps1", ".sh"}
                     and any(seg in str(w).replace("\\", "/").lower()
-                            for seg in ("/scripts/", "/tools/agent-guardrails-kit/"))
+                            for seg in ("/scripts/", "/tools/agent-guardrails-kit/", "/tools/task-pilot/", "/自动化/"))
                 ]
                 if _core:
                     _rem = (f"[REDTEAM_REVIEW_REMINDER] 检测到核心脚本变更（{'、'.join(_core[:3])}），"

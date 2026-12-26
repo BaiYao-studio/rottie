@@ -1,6 +1,6 @@
 **[简体中文](README_ZH.md)** · English
 
-# Rottie · Local Watchdog Squad for AI · 3.4.1
+# Rottie · Local Watchdog Squad for AI · 3.4.2
 
 [![Latest release](https://img.shields.io/github/v/release/BaiYao-studio/rottie)](https://github.com/BaiYao-studio/rottie/releases)
 [![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -14,7 +14,7 @@
 
 **Five local watchdogs sitting inside your AI chat** — built for the five most annoying habits in everyday AI work: backtracking without checking the original file, undoing edits you loved during a tiny tweak, claiming “all checked” without real verification, spinning in circles, or guessing from stale memory instead of reading docs and templates. Runs locally in milliseconds and sends unverified claims or broken local links back before sign-off.
 
-**[▶ Try the 30-second interactive demo](https://baiyao-studio.github.io/rottie/)** · **[📋 Ask your AI to review and install Rottie](#ask-your-ai-to-review-and-install-rottie)** · **[🧭 Architecture & v3.0→v3.4.0 Evolution](docs/architecture.md)**
+**[▶ Try the 30-second interactive demo](https://baiyao-studio.github.io/rottie/)** · **[📋 Ask your AI to review and install Rottie](#ask-your-ai-to-review-and-install-rottie)** · **[🧭 Architecture & v3.0→v3.4.2 Evolution](docs/architecture.md)**
 
 ## Meet the Five Watchdogs
 
@@ -86,9 +86,9 @@ Verify all four hook wirings for your chosen client, then test real prompts your
 
 </details>
 
-## Continuous evolution (v3.0 → v3.4.0)
+## Continuous evolution (v3.0 → v3.4.2)
 
-Rottie is not a fragile prompt snippet — it evolved from `v3.0` local ACID ledgers and human TTY confirmation, to `v3.3` stealth snapshots and anti-blast redlines, to `v3.4.0` five-dog specialization, 4-client support, and a local dashboard.
+Rottie is not a fragile prompt snippet — it evolved from `v3.0` local ACID ledgers and human TTY confirmation, to `v3.3` stealth snapshots and anti-blast redlines, to `v3.4.2` five-dog specialization, 4-client support, and a local dashboard.
 
 👉 See the **[native Mermaid flow diagram, plain-language evolution table & technical anchors](docs/architecture.md)** or the full **[Changelog](CHANGELOG.md)**.
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-__version__ = "3.4.1"
+__version__ = "3.4.2"
 
 
 def state_root() -> Path:

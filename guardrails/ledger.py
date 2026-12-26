@@ -33,7 +33,9 @@ from typing import Any
 from .complexity_gate import is_subagent_call
 from .db import append_audit, connect, db_path, immediate_tx, now_ms
 from .lease import settle_lease_op
-from .path_guard import find_override_file
+from .path_guard import ReparsePointError, assert_no_reparse_point_ancestry, find_override_file
+from .real_e2e_gate import expand_package_script_command, is_ui_or_integration_path
+from .skill_regression_gate import evaluate_skill_regression_gate, is_disallowed_skill_ab_cmd, is_skill_or_rule_path
 from .protocol import (
     detect_protocol,
     extract_call_id,
@@ -138,14 +140,14 @@ _PYTHON_VERIFY_MODULES = {
 }
 _PYTHON_VERIFY_SCRIPTS = {
     "doctor.py", "secrets_scanner.py", "probe_hosts.py",
-    "blind-review.py",
+    "blind-review.py", "check-system-drift.py",
 }
 _PYTHON_HEAD_RE = re.compile(r"^(?:python|python3(?:\.\d+)?|py)$")
 _PYTHON_SAFE_SHORT_FLAGS = set("bBdEiIOPqsSuv")
 _PYTHON_SHORT_VALUE_FLAGS = {"-X", "-W", "-Q"}
 _PYTHON_VALUE_FLAGS = {"-X", "-W", "-Q", "--check-hash-based-pycs"}
 _PY_LAUNCHER_VER_RE = re.compile(r"^-[23](?:\.\d+)?(?:-(?:32|64))?$")
-_PS_VERIFY_SCRIPTS = {"verify-guardrails.ps1"}
+_PS_VERIFY_SCRIPTS = {"check-system-drift.ps1", "sync-ai-kit.ps1"}
 _PS_VALUE_FLAGS = {
     "-executionpolicy", "-ep", "-windowstyle", "-w",
     "-inputformat", "-if", "-outputformat", "-of",
@@ -444,12 +446,115 @@ def _extract_cwd_from_data(data: dict[str, Any], explicit_cwd: str = "") -> str:
     return ""
 
 
+_MAX_PACKAGE_JSON_BYTES = 65536
+_SKILL_AB_CMD_RE = re.compile(
+    r"(?:^|[/\\\s])(?:run[-_]?skill[-_]?ab|verify[-_]?skill[-_]?(?:ab|diet|regression|\w+)|skill[-_]?ab(?:[-_]\w+)?|skill[-_]?regression(?:[-_]\w+)?|ab[-_]?skill[-_]\w+)\.(?:py|mjs|js)\b",
+    re.I,
+)
+_SKILL_AB_RECEIPT_RE = re.compile(r"(?m)^[ \t]*SKILL_AB_RECEIPT:\s*(\{[^\r\n]+\})[ \t]*\r?$")
+_SKILL_AB_REQUIRED_KEYS = (
+    "positive_case_passed",
+    "negative_case_passed",
+    "guard_reversal_red",
+    "no_regression",
+)
+
+
+def _load_trusted_package_scripts(cwd_str: str) -> dict[str, str] | None:
+    """Strictly read `package.json` scripts from canonical `cwd`, rejecting symlinks/junctions."""
+    if not cwd_str:
+        return None
+    try:
+        pkg = assert_no_reparse_point_ancestry(Path(cwd_str) / "package.json", allow_missing_leaf=False)
+        st = os.lstat(pkg)
+        import stat as _stat
+        if not _stat.S_ISREG(st.st_mode) or st.st_size > _MAX_PACKAGE_JSON_BYTES:
+            return None
+        obj = json.loads(pkg.read_bytes().decode("utf-8"))
+        scripts = obj.get("scripts")
+        if not isinstance(scripts, dict):
+            return None
+        return {
+            k: v for k, v in scripts.items()
+            if isinstance(k, str) and isinstance(v, str)
+        }
+    except (ReparsePointError, OSError, UnicodeDecodeError, ValueError, TypeError):
+        return None
+
+
+def _extract_strict_exit_code(data: dict[str, Any], *, definite_ok: bool, definite_fail: bool) -> int | None:
+    """Extract an explicit integer process exit code only.
+
+    NEVER synthesize `0` from `definite_ok` alone (Codex P1-1 / Claude P1-9):
+    missing exit codes MUST fail closed as `None` (unknown).
+    """
+    del definite_ok, definite_fail
+    for container in (data, data.get("tool_response"), data.get("result")):
+        if not isinstance(container, dict):
+            continue
+        for key in ("exit_code", "exitCode", "returncode"):
+            if key in container:
+                rc = container[key]
+                if isinstance(rc, int) and not isinstance(rc, bool):
+                    return rc
+                return None
+    return None
+
+
+def _parse_skill_ab_receipt(out_blob: str) -> dict[str, Any] | None:
+    matches = list(_SKILL_AB_RECEIPT_RE.finditer(out_blob or ""))
+    if not matches:
+        return None
+    try:
+        obj = json.loads(matches[-1].group(1))
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    parsed: dict[str, Any] = {}
+    for k in _SKILL_AB_REQUIRED_KEYS:
+        v = obj.get(k)
+        if type(v) is not bool or v is not True:
+            return None
+        parsed[k] = True
+    raw_cov = obj.get("covered_skills")
+    if (
+        not isinstance(raw_cov, list)
+        or not raw_cov
+        or not all(isinstance(x, str) and x.strip() for x in raw_cov)
+    ):
+        return None
+    parsed["covered_skills"] = sorted({x.strip().lower() for x in raw_cov})
+    return parsed
+
+
+def _classify_e2e_from_cmds(
+    cmds: list[tuple[str, str]],
+    hook_cwd: str,
+) -> tuple[bool, bool, str]:
+    """Return `(matched_e2e_or_unverified, is_valid_real_e2e, cmd_to_store)`."""
+    for c_str, c_cwd in cmds:
+        if not isinstance(c_str, str) or not c_str.strip():
+            continue
+        low = c_str.lower()
+        scripts = None
+        if any(tok in low for tok in ("npm", "pnpm", "yarn", "bun")):
+            scripts = _load_trusted_package_scripts(c_cwd or hook_cwd)
+        kind, effective_cmd = expand_package_script_command(c_str, package_scripts=scripts)
+        if kind == "real_e2e":
+            return True, True, effective_cmd.strip()[:240]
+        if kind == "unverified_e2e_script":
+            return True, False, c_str.strip()[:240]
+    return False, False, ""
+
+
 def _requires_verification(path: str | Path) -> bool:
     """Core hooks already count as code. Only explicit behavior docs override the doc exemption."""
     p = PureWindowsPath(path)  # Accept either slash style even in cross-platform replays.
     return (p.suffix.lower() not in PURE_DOC_EXTS
             or p.name.lower() in BEHAVIOR_DOCS
-            or (p.name.lower() == "global.md" and p.parent.name.lower() == "rules"))
+            or (p.name.lower() == "global.md" and p.parent.name.lower() == "rules")
+            or is_skill_or_rule_path(path))
 
 
 def _is_scratch_path(raw_path: str) -> bool:
@@ -1982,11 +2087,13 @@ def reset_turn(
                     host, session_id, turn_seq, active_prompt_sha256, turn_open,
                     session_paused, delegate_mode, last_code_edit_ms, last_verify_ok_ms,
                     last_verify_tier, last_verify_cmd, last_verify_related,
+                    last_e2e_verify_ok_ms, last_e2e_exit_code, last_e2e_verify_cmd, e2e_verified_after_edit,
+                    last_skill_ab_ok_ms, last_skill_ab_exit_code, last_skill_ab_cmd, skill_ab_verified_after_edit, skill_ab_evidence_json,
                     edited_files_json, seen_call_ids_json, code_gate_retries,
                     research_required, research_level, dup_search_count,
                     search_hashes_json, search_offline_error,
                     research_gate_retried, updated_at_ms
-                ) VALUES (?, ?, ?, ?, 1, ?, ?, 0, 0, 0, '', 1, '[]', '[]', 0, ?, ?, 0, '[]', 0, 0, ?)
+                ) VALUES (?, ?, ?, ?, 1, ?, ?, 0, 0, 0, '', 1, 0, NULL, '', 0, 0, NULL, '', 0, '{}', '[]', '[]', 0, ?, ?, 0, '[]', 0, 0, ?)
                 ON CONFLICT(host, session_id) DO UPDATE SET
                     turn_seq = excluded.turn_seq,
                     active_prompt_sha256 = excluded.active_prompt_sha256,
@@ -1998,6 +2105,15 @@ def reset_turn(
                     last_verify_tier = 0,
                     last_verify_cmd = '',
                     last_verify_related = 1,
+                    last_e2e_verify_ok_ms = 0,
+                    last_e2e_exit_code = NULL,
+                    last_e2e_verify_cmd = '',
+                    e2e_verified_after_edit = 0,
+                    last_skill_ab_ok_ms = 0,
+                    last_skill_ab_exit_code = NULL,
+                    last_skill_ab_cmd = '',
+                    skill_ab_verified_after_edit = 0,
+                    skill_ab_evidence_json = '{}',
                     edited_files_json = '[]',
                     seen_call_ids_json = '[]',
                     code_gate_retries = 0,
@@ -2171,10 +2287,15 @@ def _record_subagent_rollup(
             changed = False
 
             # 1. Non-scratch code edits: roll up on confirmed same turn, OR conservatively invalidate verify if parent open!
+            invalidate_e2e = False
+            invalidate_skill_ab = False
             if non_scratch_code_writes and parent_open:
+                invalidate_e2e = True
                 for wp in non_scratch_code_writes:
                     if wp not in edited_files:
                         edited_files.append(wp)
+                    if is_skill_or_rule_path(wp):
+                        invalidate_skill_ab = True
                 last_code_edit = max(ts, last_code_edit + 1)
                 last_verify_ok = 0
                 changed = True
@@ -2210,6 +2331,15 @@ def _record_subagent_rollup(
                     last_verify_tier = CASE WHEN ? = 0 THEN 0 ELSE last_verify_tier END,
                     last_verify_cmd = CASE WHEN ? = 0 THEN '' ELSE last_verify_cmd END,
                     last_verify_related = CASE WHEN ? = 0 THEN 1 ELSE last_verify_related END,
+                    last_e2e_verify_ok_ms = CASE WHEN ? = 1 THEN 0 ELSE last_e2e_verify_ok_ms END,
+                    last_e2e_exit_code = CASE WHEN ? = 1 THEN NULL ELSE last_e2e_exit_code END,
+                    last_e2e_verify_cmd = CASE WHEN ? = 1 THEN '' ELSE last_e2e_verify_cmd END,
+                    e2e_verified_after_edit = CASE WHEN ? = 1 THEN 0 ELSE e2e_verified_after_edit END,
+                    last_skill_ab_ok_ms = CASE WHEN ? = 1 THEN 0 ELSE last_skill_ab_ok_ms END,
+                    last_skill_ab_exit_code = CASE WHEN ? = 1 THEN NULL ELSE last_skill_ab_exit_code END,
+                    last_skill_ab_cmd = CASE WHEN ? = 1 THEN '' ELSE last_skill_ab_cmd END,
+                    skill_ab_verified_after_edit = CASE WHEN ? = 1 THEN 0 ELSE skill_ab_verified_after_edit END,
+                    skill_ab_evidence_json = CASE WHEN ? = 1 THEN '{}' ELSE skill_ab_evidence_json END,
                     search_hashes_json = ?,
                     dup_search_count = ?,
                     search_offline_error = ?,
@@ -2224,6 +2354,15 @@ def _record_subagent_rollup(
                     last_verify_ok,
                     last_verify_ok,
                     last_verify_ok,
+                    1 if invalidate_e2e else 0,
+                    1 if invalidate_e2e else 0,
+                    1 if invalidate_e2e else 0,
+                    1 if invalidate_e2e else 0,
+                    1 if invalidate_skill_ab else 0,
+                    1 if invalidate_skill_ab else 0,
+                    1 if invalidate_skill_ab else 0,
+                    1 if invalidate_skill_ab else 0,
+                    1 if invalidate_skill_ab else 0,
                     json.dumps(search_entries[-64:], ensure_ascii=False),
                     dup_count,
                     offline_flag,
@@ -2610,7 +2749,21 @@ def record_post_tool(
     verify_matched, verify_runner, verify_cmd_str, verify_cmd_cwd = (
         _classify_verify_command_with_cwd(cmds) if cmds else (False, "generic", "", "")
     )
-    out_blob = _extract_tool_output_text(data) if (verify_matched or research_qs) else ""
+    e2e_matched, e2e_is_valid, e2e_cmd_str = _classify_e2e_from_cmds(cmds, hook_cwd) if cmds else (False, False, "")
+    skill_ab_cmd_str = ""
+    skill_ab_matched = False
+    if cmds:
+        for c_str, _ in cmds:
+            if (
+                isinstance(c_str, str)
+                and _SKILL_AB_CMD_RE.search(c_str)
+                and not is_disallowed_skill_ab_cmd(c_str)
+            ):
+                skill_ab_matched = True
+                skill_ab_cmd_str = c_str.strip()[:240]
+                break
+    cmd_exit_rc = _extract_strict_exit_code(data, definite_ok=definite_ok, definite_fail=definite_fail) if (e2e_matched or skill_ab_matched) else None
+    out_blob = _extract_tool_output_text(data) if (verify_matched or research_qs or skill_ab_matched) else ""
     process_ok = definite_ok
     if receipt_text is not None:
         out_blob = receipt_text
@@ -2675,6 +2828,15 @@ def record_post_tool(
             last_verify_tier = int(row["last_verify_tier"] or 0) if "last_verify_tier" in row_keys else 0
             last_verify_cmd = str(row["last_verify_cmd"] or "") if "last_verify_cmd" in row_keys else ""
             last_verify_related = int(row["last_verify_related"]) if "last_verify_related" in row_keys else 1
+            last_e2e_ok = int(row["last_e2e_verify_ok_ms"] or 0) if "last_e2e_verify_ok_ms" in row_keys else 0
+            last_e2e_exit = row["last_e2e_exit_code"] if "last_e2e_exit_code" in row_keys else None
+            last_e2e_cmd = str(row["last_e2e_verify_cmd"] or "") if "last_e2e_verify_cmd" in row_keys else ""
+            e2e_verified = int(row["e2e_verified_after_edit"] or 0) if "e2e_verified_after_edit" in row_keys else 0
+            last_ab_ok = int(row["last_skill_ab_ok_ms"] or 0) if "last_skill_ab_ok_ms" in row_keys else 0
+            last_ab_exit = row["last_skill_ab_exit_code"] if "last_skill_ab_exit_code" in row_keys else None
+            last_ab_cmd = str(row["last_skill_ab_cmd"] or "") if "last_skill_ab_cmd" in row_keys else ""
+            ab_verified = int(row["skill_ab_verified_after_edit"] or 0) if "skill_ab_verified_after_edit" in row_keys else 0
+            ab_evidence_json = str(row["skill_ab_evidence_json"] or "{}") if "skill_ab_evidence_json" in row_keys else "{}"
             search_entries: list[Any] = json.loads(row["search_hashes_json"] or "[]")
             dup_count = int(row["dup_search_count"] or 0)
             offline_flag = int(row["search_offline_error"])
@@ -2688,12 +2850,22 @@ def record_post_tool(
                 for wp in written:
                     if wp not in edited_files:
                         edited_files.append(wp)
-                    if _requires_verification(wp):
+                    if _requires_verification(wp) or is_ui_or_integration_path(wp):
                         last_code_edit = max(ts, last_code_edit + 1)
                         last_verify_ok = 0
                         last_verify_tier = VERIFY_TIER_NONE
                         last_verify_cmd = ""
                         last_verify_related = 1
+                        last_e2e_ok = 0
+                        last_e2e_exit = None
+                        last_e2e_cmd = ""
+                        e2e_verified = 0
+                    if is_skill_or_rule_path(wp):
+                        last_ab_ok = 0
+                        last_ab_exit = None
+                        last_ab_cmd = ""
+                        ab_verified = 0
+                        ab_evidence_json = "{}"
 
             split_related = None
             if action and not written and (action != "commands_exec" or not receipt_text):
@@ -2767,6 +2939,40 @@ def record_post_tool(
                             last_verify_related = 1 if is_rel else 0
                         last_verify_ok = max(last_verify_ok, ts)
 
+            if e2e_matched:
+                if definite_fail or not e2e_is_valid or cmd_exit_rc != 0:
+                    last_e2e_ok = 0
+                    last_e2e_exit = cmd_exit_rc
+                    last_e2e_cmd = e2e_cmd_str
+                    e2e_verified = 0
+                elif definite_ok and e2e_is_valid and cmd_exit_rc == 0 and ts > last_code_edit:
+                    last_e2e_ok = max(ts, last_code_edit + 1)
+                    last_e2e_exit = 0
+                    last_e2e_cmd = e2e_cmd_str
+                    e2e_verified = 1
+
+            if skill_ab_matched:
+                if definite_fail or cmd_exit_rc != 0:
+                    last_ab_ok = 0
+                    last_ab_exit = cmd_exit_rc
+                    last_ab_cmd = skill_ab_cmd_str
+                    ab_verified = 0
+                    ab_evidence_json = "{}"
+                elif definite_ok and cmd_exit_rc == 0 and ts > last_code_edit:
+                    parsed_ev = _parse_skill_ab_receipt(out_blob)
+                    if parsed_ev is not None:
+                        last_ab_ok = max(ts, last_code_edit + 1)
+                        last_ab_exit = 0
+                        last_ab_cmd = skill_ab_cmd_str
+                        ab_verified = 1
+                        ab_evidence_json = json.dumps(parsed_ev, ensure_ascii=False)
+                    else:
+                        last_ab_ok = 0
+                        last_ab_exit = 0
+                        last_ab_cmd = skill_ab_cmd_str
+                        ab_verified = 0
+                        ab_evidence_json = "{}"
+
             if research_qs:
                 if is_offline_err:
                     offline_flag = 1
@@ -2787,6 +2993,15 @@ def record_post_tool(
                     last_verify_tier = ?,
                     last_verify_cmd = ?,
                     last_verify_related = ?,
+                    last_e2e_verify_ok_ms = ?,
+                    last_e2e_exit_code = ?,
+                    last_e2e_verify_cmd = ?,
+                    e2e_verified_after_edit = ?,
+                    last_skill_ab_ok_ms = ?,
+                    last_skill_ab_exit_code = ?,
+                    last_skill_ab_cmd = ?,
+                    skill_ab_verified_after_edit = ?,
+                    skill_ab_evidence_json = ?,
                     search_hashes_json = ?,
                     dup_search_count = ?,
                     search_offline_error = ?,
@@ -2801,6 +3016,15 @@ def record_post_tool(
                     last_verify_tier,
                     last_verify_cmd,
                     last_verify_related,
+                    last_e2e_ok,
+                    last_e2e_exit,
+                    last_e2e_cmd,
+                    e2e_verified,
+                    last_ab_ok,
+                    last_ab_exit,
+                    last_ab_cmd,
+                    ab_verified,
+                    ab_evidence_json,
                     json.dumps(search_entries[-64:], ensure_ascii=False),
                     dup_count,
                     offline_flag,
@@ -2883,6 +3107,12 @@ def summarize_turn_v3(
         row_keys = set(row.keys())
         v_tier = int(row["last_verify_tier"] or 0) if "last_verify_tier" in row_keys else 0
         v_rel = bool(row["last_verify_related"]) if "last_verify_related" in row_keys else True
+        try:
+            ab_ev = json.loads(row["skill_ab_evidence_json"] or "{}") if "skill_ab_evidence_json" in row_keys else {}
+            if not isinstance(ab_ev, dict):
+                ab_ev = {}
+        except (ValueError, TypeError, RecursionError):
+            ab_ev = {}
         return {
             "quality": json.loads(row["quality_json"]),
             "turn_seq": int(row["turn_seq"]),
@@ -2891,9 +3121,23 @@ def summarize_turn_v3(
             "edited_paths": edited,
             "code_edited_paths": code_edited,
             "verified_after_code_edit": (last_code == 0) or (last_ok > last_code and v_tier > VERIFY_TIER_NONE),
+            "last_code_edit_ms": last_code,
             "last_verify_tier": v_tier,
             "last_verify_cmd": str(row["last_verify_cmd"] or "") if "last_verify_cmd" in row_keys else "",
             "last_verify_related": v_rel,
+            "last_e2e_verify_ok_ms": int(row["last_e2e_verify_ok_ms"] or 0) if "last_e2e_verify_ok_ms" in row_keys else 0,
+            "last_e2e_exit_code": row["last_e2e_exit_code"] if "last_e2e_exit_code" in row_keys else None,
+            "last_e2e_verify_cmd": str(row["last_e2e_verify_cmd"] or "") if "last_e2e_verify_cmd" in row_keys else "",
+            "e2e_verified_after_edit": (int(row["e2e_verified_after_edit"] or 0) == 1) if "e2e_verified_after_edit" in row_keys else False,
+            "last_skill_ab_ok_ms": int(row["last_skill_ab_ok_ms"] or 0) if "last_skill_ab_ok_ms" in row_keys else 0,
+            "last_skill_ab_exit_code": row["last_skill_ab_exit_code"] if "last_skill_ab_exit_code" in row_keys else None,
+            "last_skill_ab_cmd": str(row["last_skill_ab_cmd"] or "") if "last_skill_ab_cmd" in row_keys else "",
+            "skill_ab_verified_after_edit": (int(row["skill_ab_verified_after_edit"] or 0) == 1) if "skill_ab_verified_after_edit" in row_keys else False,
+            "skill_ab_positive_case_passed": ab_ev.get("positive_case_passed"),
+            "skill_ab_negative_case_passed": ab_ev.get("negative_case_passed"),
+            "skill_ab_guard_reversal_red": ab_ev.get("guard_reversal_red"),
+            "skill_ab_no_regression": ab_ev.get("no_regression"),
+            "skill_ab_covered_skills": ab_ev.get("covered_skills"),
             "had_code_edits": last_code > 0,
             "had_any_events": bool(raw_edited or last_code > 0 or last_ok > 0 or searches),
             "code_gate_retries": int(row["code_gate_retries"]),
@@ -2907,6 +3151,45 @@ def summarize_turn_v3(
         }
     finally:
         conn.close()
+
+
+def _verified_skill_only(row) -> bool:
+    """Re-check the dedicated receipt in the live Stop transaction, never promote a code tier."""
+    if row["skill_ab_verified_after_edit"] != 1 or row["delegate_mode"]:
+        return False
+    try:
+        paths = json.loads(row["edited_files_json"])
+        evidence = json.loads(row["skill_ab_evidence_json"])
+    except (TypeError, ValueError, RecursionError):
+        return False
+    # At the retention limit we cannot prove an earlier code edit was not truncated.
+    if not isinstance(paths, list) or len(paths) >= MAX_EDITED_FILES or not isinstance(evidence, dict):
+        return False
+    required = []
+    for raw in paths:
+        if not isinstance(raw, str) or not raw.strip():
+            return False
+        if not (_requires_verification(raw) or is_ui_or_integration_path(raw)):
+            continue
+        path = PureWindowsPath(raw)
+        if (path.name.lower() != "skill.md" or not path.parent.name or ".." in path.parts
+                or not is_skill_or_rule_path(raw)):
+            return False
+        required.append(raw)
+    if not required:
+        return False
+    result = evaluate_skill_regression_gate(
+        edited_paths=required, reply="", claims_completion=True,
+        skill_ab_verified_after_edit=True, skill_ab_exit_code=row["last_skill_ab_exit_code"],
+        last_code_edit_ms=row["last_code_edit_ms"], last_skill_ab_ok_ms=row["last_skill_ab_ok_ms"],
+        skill_ab_cmd=row["last_skill_ab_cmd"],
+        skill_ab_positive_case_passed=evidence.get("positive_case_passed"),
+        skill_ab_negative_case_passed=evidence.get("negative_case_passed"),
+        skill_ab_guard_reversal_red=evidence.get("guard_reversal_red"),
+        skill_ab_no_regression=evidence.get("no_regression"),
+        skill_ab_covered_skills=evidence.get("covered_skills"),
+    )
+    return result.block_kind == "skill_ab_passed" and not result.blocked
 
 
 def mark_stop_gate_decision(
@@ -2970,7 +3253,9 @@ def mark_stop_gate_decision_ex(
             row = cur.execute(
                 """
                 SELECT turn_seq, turn_open, last_code_edit_ms, last_verify_ok_ms, quality_json,
-                       last_verify_tier, last_verify_related,
+                       last_verify_tier, last_verify_related, edited_files_json, delegate_mode,
+                       skill_ab_verified_after_edit, last_skill_ab_exit_code, last_skill_ab_ok_ms,
+                       last_skill_ab_cmd, skill_ab_evidence_json,
                        code_gate_retries, research_gate_retried,
                        research_level, research_required, search_hashes_json, search_offline_error
                 FROM turn_ledgers WHERE host = ? AND session_id = ?
@@ -2992,7 +3277,9 @@ def mark_stop_gate_decision_ex(
             want_code = (claims_completion if claims_completion is not None else blocked_code)
 
             live_kind = ""
-            if want_code and last_code > 0:
+            if want_code and last_code > 0 and not (
+                req_tier == VERIFY_TIER_SYNTAX and _verified_skill_only(row)
+            ):
                 if last_ok <= last_code or live_tier <= VERIFY_TIER_NONE:
                     live_kind = "unverified"
                 elif not live_related:

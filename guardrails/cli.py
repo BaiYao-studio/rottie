@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Zero-dependency CLI & PyPI Installer-Shell for Rottie (formerly Agent Guardrails Kit) v3.4.0.
+"""Zero-dependency CLI & PyPI Installer-Shell for Rottie (formerly Agent Guardrails Kit) v3.4.2.
 
 Subcommands:
   install [--client NAME]... [--append-rules-only] [--home <dir>] [--codex-home <dir>] [--python <cmd>]
@@ -45,7 +45,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE.parent) not in sys.path:
     sys.path.insert(0, str(_HERE.parent))
 
-VERSION = "3.4.1"
+VERSION = "3.4.2"
 
 HOOK_FILES = (
     "anti_drift_hook.py",
@@ -83,6 +83,7 @@ KIT_MANIFEST_NAME = ".install_manifest.json"
 SKILLS_MANIFEST_NAME = ".guardrails_kit_manifest.json"
 
 RULE_ANCHORS = ("去谄媚", "禁脑补", "手术刀范围", "先验后报")
+RULE_ANCHORS_V342 = ("先弄清要解决什么", "只动获准的地方", "先验后报", "deep-research")
 
 _BARE_PYTHON_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SHELL_META_RE = re.compile(r'[;&|`$()<>\r\n"\'\x00]')
@@ -98,6 +99,7 @@ _ALLOWED_GUARDRAIL_MODULES: frozenset[str] = frozenset(
         "dashboard.py",
         "db.py",
         "doctor.py",
+        "client_doctor.py",
         "explain_cli.py",
         "lease.py",
         "lease_cli.py",
@@ -105,8 +107,11 @@ _ALLOWED_GUARDRAIL_MODULES: frozenset[str] = frozenset(
         "path_guard.py",
         "policy.py",
         "protocol.py",
+        "real_e2e_gate.py",
+        "research_freshness_gate.py",
         "sanitizer.py",
         "secrets_scanner.py",
+        "skill_regression_gate.py",
         "snapshot.py",
     }
 )
@@ -449,7 +454,7 @@ def _inspect_rule_markers(text: str) -> str:
         return "complete"
     if LEGACY_MARKER in text or V33_MARKER in text:
         return "legacy"
-    if all(anchor in text for anchor in RULE_ANCHORS):
+    if all(anchor in text for anchor in RULE_ANCHORS) or all(anchor in text for anchor in RULE_ANCHORS_V342):
         return "anchors"
     return "absent"
 
@@ -881,6 +886,9 @@ def _validate_kit_assets(asset_root: Path, core_src: Path) -> list[str]:
         core_src / "policy.py",
         core_src / "path_guard.py",
         core_src / "protocol.py",
+        core_src / "real_e2e_gate.py",
+        core_src / "research_freshness_gate.py",
+        core_src / "skill_regression_gate.py",
         core_src / "snapshot.py",
         core_src / "explain_cli.py",
         core_src / "dashboard.py",
@@ -2287,7 +2295,7 @@ def cmd_dashboard(
 
 
 def cmd_doctor(*, repo: Path | None = None, home: Path | None = None, codex_home: Path | None = None) -> int:
-    from guardrails.doctor import run_doctor
+    from guardrails.client_doctor import run_doctor
 
     asset_root, _ = _resolve_asset_root()
     repo_root = _normalize_input_path(repo) if repo is not None else asset_root

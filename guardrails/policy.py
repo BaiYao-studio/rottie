@@ -51,6 +51,8 @@ from .protocol import (
     extract_session_id,
     extract_tool_call,
     extract_write_entries,
+    extract_read_entries,
+    crossnode_call,
 )
 
 PERSISTENT_TERMINAL_TOOLS = {
@@ -191,6 +193,26 @@ def evaluate_pre_tool(
     host = detect_protocol(data, explicit_host)
     policy_cfg = cfg if cfg is not None else load_policy_config(anchor_file)
 
+    # Level 1 must precede workspace exemptions, pause checks and any lease lookup.
+    if policy_cfg.override_error:
+        return "deny", "Invalid guard override configuration", {"rule_id": "NEVER_UNLOCK_CONFIG_DENY"}
+    profile = policy_cfg.profile_isolation
+    try:
+        write_entries = extract_write_entries(tool, inp, hook_cwd)
+        cmd_entries = extract_command_entries(tool, inp, hook_cwd)
+        if profile:
+            name, _ = crossnode_call(tool, inp)
+            reads = extract_read_entries(tool, inp, hook_cwd)
+            tree = name in {"files_search", "files_list"} or tool.lower() in {"ls", "glob", "grep"}
+            opaque = (name in {"changes_restore", "changes_apply", "artifacts_save"} and not write_entries
+                      or name in {"files_read", "files_stat", "images_read", "documents_read"} and not reads)
+            if (opaque or any(profile.blocked(p, hook_cwd, tree=tree) for p in reads)
+                    or any(profile.blocked(p, hook_cwd, write=True, tree=delete)
+                           for p, delete in write_entries)):
+                return "deny", "Profile path isolation", {"rule_id": "NEVER_UNLOCK_PROFILE_PATH"}
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return "deny", "Invalid tool arguments", {"rule_id": "NEVER_UNLOCK_PAYLOAD_DENY"}
+
     raw_ws = data.get("workspacePaths")
     ws_roots: list[Path] = []
     if isinstance(raw_ws, list):
@@ -211,8 +233,6 @@ def evaluate_pre_tool(
     raw_call_id = extract_call_id(data)
     subagent = is_subagent_call(data)
 
-    write_entries = extract_write_entries(tool, inp, hook_cwd)
-    cmd_entries = extract_command_entries(tool, inp, hook_cwd)
     cmds = [(e["cmd"], e["cwd"]) for e in cmd_entries]
     persistent = _is_persistent_session_call(tool, inp, cmds)
     is_fastsh_batch = any(e["is_fastsh_batch"] for e in cmd_entries)

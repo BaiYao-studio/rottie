@@ -5,6 +5,19 @@ All notable changes to **Rottie** (formerly *Agent Guardrails Kit*) are document
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.2] - 2026-12-26
+
+### Added
+- Bundled `guardrails/real_e2e_gate.py`, `guardrails/research_freshness_gate.py`, `guardrails/skill_regression_gate.py`, and `guardrails/client_doctor.py` into the public release whitelist and packaging manifest so `hooks/stop_verify_gate.py` and `rottie doctor` run cleanly with zero missing internal imports.
+- Added `skills/deep-research/references/source-freshness-table.md` to wheel/sdist packaging and release whitelist alongside the streamlined `deep-research` skill.
+
+### Changed
+- Upgraded `guardrails/ledger.py` with CRLF-safe verification handling and `guardrails/research_freshness_gate.py` with broadened negation/optional-gap precision fixes (matching Gate B hardening).
+- Upgraded `guardrails/real_e2e_gate.py` with desensitized, host-agnostic GUI automation wording and removed private local-path comments.
+- Hardened `guardrails/doctor.py` launcher-catalog verification via safe AST literal checking (`_check_launcher_catalog`) and strict launcher inventory validation; stripped machine-local observer paths from the public OSS build.
+- Refreshed all five bundled public skills (`blast-radius`, `clean-handoff`, `deep-research`, `rule-hygiene`, `verify-harness`) and `templates/GLOBAL_RULES.md` to the slimmed, desensitized 2026-12-26 baseline (removing private relative links and machine-local paths).
+- Fixed release whitelist filename mismatch (`docs/assets/cast/02_fish.png` → `docs/assets/cast/02_dafeiyu.png`) and desensitized test fixture paths in `tests/test_rottie_feedback.py`.
+
 ## [3.4.1] - 2026-12-24
 
 ### Changed
