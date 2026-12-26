@@ -57,6 +57,25 @@ $ guardrails-lease grant   → EXIT 77    Agent/CI env or non-TTY rejected
 
 ---
 
+## v3.4.2 Core Upgrades
+
+1. **Unified, Slimmed Global Rules Template (`templates/GLOBAL_RULES.md`)**:
+   - Trims the bundled global rules template to a **~4.5 KB** (`4,564` bytes) general anti-drift baseline with private local paths removed.
+   - Enables dual-era anchor compatibility in `guardrails/cli.py` and `guardrails/client_doctor.py` (recognizing both legacy `RULE_ANCHORS` and `RULE_ANCHORS_V342`) so installations migrating from earlier rules do not trigger false-missing warnings.
+2. **Five Core Skills Upgraded & Desensitized (`skills/`)**:
+   - Upgrades `skills/deep-research/SKILL.md` with a streamlined adaptive L0–L3 research workflow, 5-point anti-fake-star checks, logged-in/anti-scraping community fetch guidance, and read-only subagent relay rules, alongside the newly bundled `skills/deep-research/references/source-freshness-table.md`.
+   - Refreshes and desensitizes `verify-harness`, `rule-hygiene`, `blast-radius`, and `clean-handoff` by removing private relative links and machine-local paths.
+3. **Hardened Stop Delivery Gates (`guardrails/ledger.py` + `research_freshness_gate.py` + `real_e2e_gate.py` + `skill_regression_gate.py` + `hooks/anti_drift_hook.py`)**:
+   - **`ledger.py`**: Fixes Windows CRLF handling in `SKILL_AB_RECEIPT` matching (`\r?$`) and allows pure skill/rule edits to clear with fresh same-question A/B receipts without weakening mixed code-edit verification thresholds.
+   - **`research_freshness_gate.py`**: Closes colloquial unverified completion claims and negation/optional-gap smuggling (tightening `_GAP_NEG_OR_OPT_RE`, `_HISTORICAL_OPTIONAL_SMUGGLE_RE`, and `_GAP_SMUGGLE_RE`).
+   - **Public package completeness & desensitization**: Bundles `real_e2e_gate.py` (with host-agnostic, desensitized GUI automation wording), `research_freshness_gate.py`, `skill_regression_gate.py`, and `client_doctor.py` into the public release manifest and checks, paired with `hooks/anti_drift_hook.py` boundary handling so `hooks/stop_verify_gate.py` and `rottie doctor` run cleanly with zero missing internal imports.
+4. **Closed-Loop Diagnostics Check (`guardrails/doctor.py`)**:
+   - Adds safe AST literal verification for launcher-embedded `CATALOG` inventories (`_check_launcher_catalog`) without importing the launcher, rejecting ambiguous bindings, duplicate keys, and catalog mismatches to prevent partial-update drift.
+   - Strips machine-local observer paths from the public open-source build for clean cross-environment diagnostics.
+
+<details>
+<summary><strong>v3.3 Core Security Foundation (Fully Preserved · Click to Expand)</strong></summary>
+
 ## What's New in v3.3
 
 1. **Stealth Incremental Snapshot & Crash-Safe Reconciled Restore (`bin/ai-snap` / `guardrails/snapshot.py`)**:
@@ -91,6 +110,8 @@ $ guardrails-lease grant   → EXIT 77    Agent/CI env or non-TTY rejected
 .\bin\ai-snap.cmd restore <snap_id> --repo .
 .\bin\ai-snap.cmd recover --repo .
 ```
+
+</details>
 
 ---
 

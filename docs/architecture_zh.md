@@ -57,6 +57,25 @@ $ guardrails-lease grant   → EXIT 77    代理/非交互环境禁止自批
 
 ---
 
+## v3.4.2 核心升级
+
+1. **统一精简全局规则模板（`templates/GLOBAL_RULES.md`）**：
+   - 将全局规则瘦身至约 **4.5 KB**（`4,564` 字节）的通用防漂移规则基线，剔除私有路径与冗余条目。
+   - 在 `guardrails/cli.py` 与 `guardrails/client_doctor.py` 中启用新旧规则锚点双兼容校验（同时识别旧版 `RULE_ANCHORS` / `先广后深` 与新版 `RULE_ANCHORS_V342`），避免规则升级过渡期误报缺失。
+2. **5 套核心技能同步升级与脱敏（`skills/`）**：
+   - 重点升级 `skills/deep-research/SKILL.md`：精简自适应 L0–L3 调研流程、反假星 5 查核验、登录态/反爬社区抓取约定及只读子代理分工接力机制，并随包新增 `skills/deep-research/references/source-freshness-table.md`。
+   - 同步刷新并脱敏 `verify-harness`、`rule-hygiene`、`blast-radius` 与 `clean-handoff`，移除私有相对链接与本机硬编码路径。
+3. **Stop 交卷门禁加固（`guardrails/ledger.py` + `research_freshness_gate.py` + `real_e2e_gate.py` + `skill_regression_gate.py` + `hooks/anti_drift_hook.py`）**：
+   - **`ledger.py`**：修复 Windows CRLF 行尾下 `SKILL_AB_RECEIPT` 识别正则（`\r?$`），支持纯技能/规则改动按同题 A/B 回执放行，同时不削弱混合改代码回合的测试门槛。
+   - **`research_freshness_gate.py`**：封堵口语化未查证完工自夸（如「全网都查/搜/扒了一遍」等）与否定/可选伪装缺口（收紧 `_GAP_NEG_OR_OPT_RE`、`_HISTORICAL_OPTIONAL_SMUGGLE_RE` 与 `_GAP_SMUGGLE_RE` 匹配边界）。
+   - **公开包完整性与脱敏对齐**：随公开版补齐 `real_e2e_gate.py`（脱敏且宿主无关的 GUI 自动化表述）、`research_freshness_gate.py`、`skill_regression_gate.py` 与 `client_doctor.py` 打包及安装校验，配合 `hooks/anti_drift_hook.py` 边界检查与脱敏调整，确保 `hooks/stop_verify_gate.py` 与 `rottie doctor` 零缺内部模块运行。
+4. **诊断闭环校验（`guardrails/doctor.py`）**：
+   - 新增启动器内嵌 `CATALOG` 清单安全 AST 字面量闭环校验（`_check_launcher_catalog`）：不导入执行启动器脚本，严格拒绝歧义绑定、重复字面量键与清单不一致，杜绝半更新漂移。
+   - 剔除开源构建中的本机私有观测路径，保持跨环境诊断一致。
+
+<details>
+<summary><strong>v3.3 底层安全基座（已完整保留 · 点击展开）</strong></summary>
+
 ## v3.3 四大核心升级
 
 1. **隐身增量快照与崩溃安全对账恢复（`bin/ai-snap` / `guardrails/snapshot.py`）**：
@@ -91,6 +110,8 @@ $ guardrails-lease grant   → EXIT 77    代理/非交互环境禁止自批
 .\bin\ai-snap.cmd restore <snap_id> --repo .
 .\bin\ai-snap.cmd recover --repo .
 ```
+
+</details>
 
 ---
 
